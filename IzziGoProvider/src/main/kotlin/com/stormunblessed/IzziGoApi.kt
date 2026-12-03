@@ -8,12 +8,20 @@ import com.lagradost.cloudstream3.ErrorLoadingException
 import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.utils.AppUtils.toJson
 import com.lagradost.cloudstream3.utils.AppUtils.tryParseJson
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
 import java.util.TimeZone
 import java.util.UUID
+
+data class IzziPlayable(
+    val url: String,
+    val licenseUrl: String?,
+)
 
 class IzziGoApi(private val prefs: SharedPreferences) {
 
@@ -434,7 +442,12 @@ class IzziGoApi(private val prefs: SharedPreferences) {
         return json["provisioningData"]?.asText()
     }
 
-    suspend fun playableUrl(url: String, packaging: String, drm: String): String? {
+    /**
+     * Resolves the playable manifest and keeps the license URL that ships with it. The license URL
+     * is single use, but it is a valid fallback when the on-demand license resolution fails, and
+     * using it is always better than letting the player hit the placeholder host.
+     */
+    suspend fun playableInfo(url: String, packaging: String, drm: String): IzziPlayable? {
         ensureLogin()
         if (drm != "CLEAR") ensureProvisioned()
         val params = mutableMapOf(
@@ -446,7 +459,12 @@ class IzziGoApi(private val prefs: SharedPreferences) {
         provisioningData?.takeIf { it.isNotBlank() }?.let { params["provisioningData"] = it }
         val json = getJson("/streamlocators/multirights/getPlayableUrlAndLicense", params)
         if (json["allowed"]?.asBoolean(false) != true) return null
-        return json["videos"]?.firstOrNull()?.get("url")?.asText()
+        val video = json["videos"]?.firstOrNull() ?: return null
+        val playUrl = video["url"]?.asText() ?: return null
+        val license = video["licenses"]
+            ?.firstOrNull { it["system"]?.asText() == "com.widevine.alpha" }
+            ?: video["licenses"]?.firstOrNull()
+        return IzziPlayable(playUrl, license?.get("url")?.asText())
     }
 
     private val reachableCache = mutableMapOf<String, Boolean>()
@@ -506,8 +524,17 @@ class IzziGoApi(private val prefs: SharedPreferences) {
      */
     suspend fun nodeCorrectedStream(streamUrl: String): String? {
         if (!streamUrl.startsWith("https://live1-ott.izzigo.tv/")) return null
-        val name = streamName(streamUrl) ?: return null
+        if (streamName(streamUrl) == null) return null
         if (isReachable(streamUrl)) return null
+        return alternateStreamUrl(streamUrl)
+    }
+
+    /**
+     * First reachable url (other than [streamUrl]) for the same stream name. Used both for the
+     * initial node correction and to recover mid-playback when a node starts failing.
+     */
+    suspend fun alternateStreamUrl(streamUrl: String): String? {
+        val name = streamName(streamUrl) ?: return null
         val urls = try {
             playableUrls()
         } catch (e: Exception) {
@@ -516,7 +543,6 @@ class IzziGoApi(private val prefs: SharedPreferences) {
         for (candidate in urls) {
             val candidateUrl = candidate["url"]?.asText() ?: continue
             if (candidateUrl == streamUrl) continue
-            if (!candidateUrl.startsWith("https://live1-ott.izzigo.tv/")) continue
             if (streamName(candidateUrl) != name) continue
             if (isReachable(candidateUrl)) return candidateUrl
         }
@@ -536,6 +562,57 @@ class IzziGoApi(private val prefs: SharedPreferences) {
     }
 
     suspend fun licenseUrl(url: String, packaging: String, drm: String): String? {
+        val key = "$url|$packaging|$drm"
+        // License lookups are serialized: two concurrent key requests would each mint a renewal
+        // authorization for the same stream and the server invalidates the previous one.
+        return licenseMutex.withLock {
+            repeat(2) { attempt ->
+                val fresh = try {
+                    fetchLicenseUrl(url, packaging, drm)
+                } catch (e: Exception) {
+                    android.util.Log.e(
+                        "IzziGo",
+                        "license lookup failed (${e.javaClass.simpleName}): ${e.message}",
+                    )
+                    null
+                }
+                if (!fresh.isNullOrBlank()) {
+                    lastLicenseUrl[key] = fresh
+                    return@withLock fresh
+                }
+                if (attempt == 0) delay(250)
+            }
+            lastLicenseUrl[key]
+        }
+    }
+
+    /** Last license URL that the license server accepted, kept as a last-resort fallback. */
+    private val lastLicenseUrl = mutableMapOf<String, String>()
+    private val licenseMutex = Mutex()
+    private val playableMutex = Mutex()
+    private var lastPlayableResolveTime = 0L
+    private val lastPlayableUrl = mutableMapOf<String, String>()
+
+    /**
+     * Rate limited playable-url refresh used by the player interceptor to recover from nodes whose
+     * segments start failing (403/404) without the user having to restart the stream.
+     */
+    suspend fun refreshPlayableUrl(url: String, packaging: String, drm: String): String? {
+        val key = "$url|$packaging|$drm"
+        playableMutex.withLock {
+            val now = System.currentTimeMillis()
+            if (now - lastPlayableResolveTime < 15_000L) return lastPlayableUrl[key]
+            lastPlayableResolveTime = now
+            return try {
+                playableInfo(url, packaging, drm)?.url?.also { lastPlayableUrl[key] = it }
+                    ?: lastPlayableUrl[key]
+            } catch (e: Exception) {
+                lastPlayableUrl[key]
+            }
+        }
+    }
+
+    private suspend fun fetchLicenseUrl(url: String, packaging: String, drm: String): String? {
         ensureLogin()
         ensureProvisioned()
         val json = getJson(

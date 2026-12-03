@@ -27,7 +27,6 @@ import com.lagradost.cloudstream3.newTvSeriesSearchResponse
 import com.lagradost.cloudstream3.toNewSearchResponseList
 import com.lagradost.cloudstream3.utils.AppUtils.toJson
 import com.lagradost.cloudstream3.utils.AppUtils.tryParseJson
-import com.lagradost.cloudstream3.utils.DrmExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.Qualities
@@ -51,6 +50,8 @@ data class IzziDrmData(
     val streamUrl: String,
     val packaging: String,
     val drm: String,
+    /** License URL returned with the playable response; valid fallback if a refresh fails. */
+    val licenseUrl: String? = null,
 )
 
 class IzziGoProvider(private val api: IzziGoApi) : MainAPI() {
@@ -286,37 +287,39 @@ class IzziGoProvider(private val api: IzziGoApi) : MainAPI() {
             }
 
             if (drm == "CLEAR") {
-                val stream = api.playableUrl(streamUrl, packaging, "CLEAR") ?: return false
-                val playUrl = api.nodeCorrectedStream(stream)?.also {
-                    Log.d("IzziGo", "CLEAR node fix $stream -> $it")
-                } ?: stream
+                val playable = api.playableInfo(streamUrl, packaging, "CLEAR") ?: return false
+                val playUrl = api.nodeCorrectedStream(playable.url)?.also {
+                    Log.d("IzziGo", "CLEAR node fix ${playable.url} -> $it")
+                } ?: playable.url
                 recordRecent(ref)
                 callback.invoke(
                     newExtractorLink(name, name, playUrl) {
                         this.quality = Qualities.Unknown.value
                         this.type = if (packaging == "HLS") ExtractorLinkType.M3U8 else ExtractorLinkType.DASH
                         this.headers = mapOf("User-Agent" to USER_AGENT)
+                        this.extractorData = IzziDrmData(streamUrl, packaging, "CLEAR").toJson()
                     }
                 )
                 return true
             }
 
             api.ensureProvisioned()
-            val stream = api.playableUrl(streamUrl, packaging, drm)
-            if (stream.isNullOrBlank()) {
+            val playable = api.playableInfo(streamUrl, packaging, drm)
+            if (playable == null) {
                 Log.e("IzziGo", "playableUrl returned null for $streamUrl ($packaging/$drm)")
                 return false
             }
-            val playUrl = api.nodeCorrectedStream(stream)?.also {
-                Log.d("IzziGo", "node fix $stream -> $it")
-            } ?: stream
+            val playUrl = api.nodeCorrectedStream(playable.url)?.also {
+                Log.d("IzziGo", "node fix ${playable.url} -> $it")
+            } ?: playable.url
             Log.d("IzziGo", "emitting DRM link stream=$playUrl (license resolved lazily)")
 
             recordRecent(ref)
             callback.invoke(
                 newDrmExtractorLink(name, name, playUrl, ExtractorLinkType.DASH, WIDEVINE_UUID) {
                     this.licenseUrl = LICENSE_PLACEHOLDER
-                    this.extractorData = IzziDrmData(streamUrl, packaging, drm).toJson()
+                    this.extractorData =
+                        IzziDrmData(streamUrl, packaging, drm, playable.licenseUrl).toJson()
                     this.quality = Qualities.Unknown.value
                     this.referer = "$mainUrl/"
                     this.headers = mapOf(
@@ -334,34 +337,103 @@ class IzziGoProvider(private val api: IzziGoApi) : MainAPI() {
     }
 
     override fun getVideoInterceptor(extractorLink: ExtractorLink): Interceptor? {
-        if (extractorLink !is DrmExtractorLink) return null
-        val data = extractorLink.extractorData ?: return null
-        val drmData = tryParseJson<IzziDrmData>(data) ?: return null
+        val drmData = tryParseJson<IzziDrmData>(extractorLink.extractorData ?: return null)
+            ?: return null
+        val lock = Any()
+        // Bases the player may be requesting from: the one it was given plus any we switched to.
+        val knownBases = mutableListOf(extractorLink.url.substringBeforeLast('/'))
+        var lastLicenseUrl: String? = null
+
         return Interceptor { chain ->
             val request = chain.request()
+
             // Only the license request goes to the placeholder host. Everything else must be
             // passed through untouched — most importantly the Widevine CDM provisioning POST
             // that Media3 sends to Google's provisioning server on devices whose CDM is not
             // provisioned (fresh/reset Android TVs). Rewriting that request to the license
             // server makes provideProvisionResponse fail with error 6002
             // (ERROR_CODE_DRM_PROVISIONING_FAILED) on those devices only.
-            if (!request.method.equals("POST", ignoreCase = true) ||
-                request.url.host != LICENSE_PLACEHOLDER_HOST
+            if (request.method.equals("POST", ignoreCase = true) &&
+                request.url.host == LICENSE_PLACEHOLDER_HOST
             ) {
-                return@Interceptor chain.proceed(request)
+                val fresh = try {
+                    runBlocking { api.licenseUrl(drmData.streamUrl, drmData.packaging, drmData.drm) }
+                } catch (e: Exception) {
+                    Log.e("IzziGo", "license refresh failed: ${e.javaClass.simpleName}: ${e.message}")
+                    null
+                }
+                val license = fresh ?: drmData.licenseUrl ?: lastLicenseUrl
+                if (!fresh.isNullOrBlank()) lastLicenseUrl = fresh
+                if (license.isNullOrBlank()) {
+                    Log.e("IzziGo", "license refresh returned null and no fallback is available")
+                    return@Interceptor chain.proceed(request)
+                }
+                Log.d("IzziGo", "using DRM license -> ${license.substringBefore('?')}")
+                return@Interceptor chain.proceed(request.newBuilder().url(license).build())
             }
-            val fresh = try {
-                runBlocking { api.licenseUrl(drmData.streamUrl, drmData.packaging, drmData.drm) }
+
+            val response = chain.proceed(request)
+            if (response.code != 403 && response.code != 404 && response.code != 410) {
+                return@Interceptor response
+            }
+            if (!request.url.host.endsWith("izzigo.tv")) return@Interceptor response
+
+            // A node can start refusing manifest/segment requests mid-playback (lost node,
+            // expired locator). Re-resolve where the stream lives and replay the same request
+            // against the new node so the player does not have to be restarted by the user.
+            val matchedBase = synchronized(lock) {
+                knownBases.firstOrNull { request.url.toString().startsWith("$it/") }
+            }
+            if (matchedBase == null) return@Interceptor response
+            val suffix = request.url.toString().removePrefix(matchedBase)
+
+            val refreshed = try {
+                runBlocking {
+                    api.refreshPlayableUrl(drmData.streamUrl, drmData.packaging, drmData.drm)
+                }
             } catch (e: Exception) {
-                Log.e("IzziGo", "license refresh failed: ${e.javaClass.simpleName}: ${e.message}")
                 null
             }
-            if (fresh.isNullOrBlank()) {
-                Log.e("IzziGo", "license refresh returned null, keeping original request")
-                return@Interceptor chain.proceed(request)
+            // A genuinely new signed url from the locator.
+            val freshBase = refreshed?.substringBeforeLast('/')
+            if (freshBase != null && freshBase != matchedBase) {
+                synchronized(lock) { if (!knownBases.contains(freshBase)) knownBases.add(freshBase) }
+                Log.w("IzziGo", "HTTP ${response.code}, refreshed stream -> $freshBase")
+                response.close()
+                return@Interceptor chain.proceed(
+                    request.newBuilder().url("$freshBase$suffix").build()
+                )
             }
-            Log.d("IzziGo", "refreshed DRM license -> ${fresh.substringBefore('?')}")
-            chain.proceed(request.newBuilder().url(fresh).build())
+
+            // Same signed url: try another CDN node that serves this exact stream name.
+            val alternate = try {
+                runBlocking { api.alternateStreamUrl(extractorLink.url) }
+            } catch (e: Exception) {
+                null
+            }
+            val alternateBase = alternate?.substringBeforeLast('/')
+            if (alternateBase != null) {
+                val alreadyTried = synchronized(lock) {
+                    if (knownBases.contains(alternateBase)) {
+                        true
+                    } else {
+                        knownBases.add(alternateBase)
+                        false
+                    }
+                }
+                if (!alreadyTried) {
+                    Log.w("IzziGo", "HTTP ${response.code}, switching node -> $alternateBase")
+                    response.close()
+                    return@Interceptor chain.proceed(
+                        request.newBuilder().url("$alternateBase$suffix").build()
+                    )
+                }
+            }
+            Log.w(
+                "IzziGo",
+                "HTTP ${response.code} for ${request.url.encodedPath}, no alternative node",
+            )
+            response
         }
     }
 
