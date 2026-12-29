@@ -1,24 +1,87 @@
 package com.stormunblessed
 
-import android.R
-import android.util.Log
 import com.fasterxml.jackson.annotation.JsonProperty
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.AppUtils.parseJson
 import com.lagradost.cloudstream3.utils.AppUtils.toJson
 import com.lagradost.cloudstream3.utils.ExtractorLink
-import com.lagradost.cloudstream3.utils.loadExtractor
-import com.lagradost.cloudstream3.utils.newExtractorLink
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 
-class DoramasFlixProvider:MainAPI() {
-    companion object  {
-        private const val doraflixapi = "https://doraflix.fluxcedene.net/api/gql"
+class DoramasFlixProvider : MainAPI() {
+    companion object {
+        private const val API_URL = "https://user-api.seriesapi.co/graphql"
+
+        // Per-site id the web client sends to getEpisodeLinks/getMovieLinks (site config "android").
+        private const val APP_ID = "com.asiapp.doramasgo"
+        private const val PAGE_SIZE = 32
+        private const val EPISODES_PAGE_SIZE = 50
+        private const val MAX_EPISODE_PAGES = 40
+        private const val EPISODE_PREFIX = "ep:"
+        private const val MOVIE_PREFIX = "movie:"
         private val mediaType = "application/json; charset=utf-8".toMediaType()
+
+        private const val ITEM_FIELDS =
+            "_id slug name name_es poster poster_path isTVShow"
+        private const val PAGE_INFO = "pageInfo { hasNextPage }"
+
+        private const val Q_PAGINATION_DORAMA = """
+            query PaginationDorama(${'$'}page: Int, ${'$'}limit: Int, ${'$'}sort: SortDorama, ${'$'}filter: FilterDoramasInput) {
+              paginationDorama(page: ${'$'}page, limit: ${'$'}limit, sort: ${'$'}sort, filter: ${'$'}filter) {
+                $PAGE_INFO
+                items { $ITEM_FIELDS }
+              }
+            }"""
+        private const val Q_PAGINATION_MOVIE = """
+            query PaginationMovie(${'$'}page: Int, ${'$'}limit: Int, ${'$'}sort: SortMovie) {
+              paginationMovie(page: ${'$'}page, limit: ${'$'}limit, sort: ${'$'}sort, filter: {}) {
+                $PAGE_INFO
+                items { $ITEM_FIELDS }
+              }
+            }"""
+        private const val Q_SEARCH_DORAMAS = """
+            query SearchFullDoramas(${'$'}input: String!, ${'$'}page: Int, ${'$'}perPage: Int, ${'$'}fuzzy: Boolean) {
+              searchFullDoramas(input: ${'$'}input, page: ${'$'}page, perPage: ${'$'}perPage, fuzzy: ${'$'}fuzzy) {
+                items { $ITEM_FIELDS }
+              }
+            }"""
+        private const val Q_SEARCH_MOVIES = """
+            query SearchFullMovies(${'$'}input: String!, ${'$'}page: Int, ${'$'}perPage: Int, ${'$'}fuzzy: Boolean) {
+              searchFullMovies(input: ${'$'}input, page: ${'$'}page, perPage: ${'$'}perPage, fuzzy: ${'$'}fuzzy) {
+                items { _id slug name name_es poster poster_path }
+              }
+            }"""
+        private const val Q_DETAIL_DORAMA = """
+            query DetailDoramaSlug(${'$'}slug: String!) {
+              detailDorama(filter: { slug: ${'$'}slug }) {
+                _id slug name name_es overview poster poster_path backdrop backdrop_path
+                first_air_date genres { name }
+                seasons { season_number }
+              }
+            }"""
+        private const val Q_DETAIL_MOVIE = """
+            query DetailMovieSlug(${'$'}slug: String!) {
+              detailMovie(filter: { slug: ${'$'}slug }) {
+                _id slug name name_es overview poster poster_path backdrop backdrop_path
+                release_date genres { name }
+              }
+            }"""
+        private const val Q_EPISODES = """
+            query EpisodesPagination(${'$'}page: Int!, ${'$'}limit: Int!, ${'$'}serie_id: ID!, ${'$'}season_number: Int!) {
+              paginationEpisode(page: ${'$'}page, limit: ${'$'}limit, sort: NUMBER_ASC,
+                filter: { serie_id: ${'$'}serie_id, season_number: ${'$'}season_number }) {
+                $PAGE_INFO
+                items { _id name episode_number season_number still_path still_image }
+              }
+            }"""
+        private const val Q_EPISODE_LINKS = """
+            query EpisodeLinksOnline(${'$'}id: ID!, ${'$'}app: String!) {
+              getEpisodeLinks(id: ${'$'}id, app: ${'$'}app) { links_online { server lang link } }
+            }"""
+        private const val Q_MOVIE_LINKS = """
+            query MovieLinks(${'$'}id: ID!, ${'$'}app: String!) {
+              getMovieLinks(id: ${'$'}id, app: ${'$'}app) { links_online { server lang link } }
+            }"""
     }
 
     override var mainUrl = "https://doramasflix.co"
@@ -30,248 +93,224 @@ class DoramasFlixProvider:MainAPI() {
     override val hasDownloadSupport = true
     override val supportedTypes = setOf(
         TvType.AsianDrama,
+        TvType.Movie,
     )
 
-    data class MainDoramas (
-        @JsonProperty("data" ) var data : DataDoramas? = DataDoramas()
-    )
-    data class DataDoramas (
-        @JsonProperty("listDoramas" ) var listDoramas : ArrayList<ListDoramas>? = arrayListOf(),
-        @JsonProperty("searchDorama" ) var searchDorama : ArrayList<ListDoramas>? = arrayListOf(),
-        @JsonProperty("searchMovie"  ) var searchMovie  : ArrayList<ListDoramas>?  = arrayListOf(),
-        @JsonProperty("listSeasons" ) var listSeasons : ArrayList<ListDoramas>? = arrayListOf(),
-        @JsonProperty("detailDorama" ) var detailDorama : DetailDoramaandDoramaMeta? = DetailDoramaandDoramaMeta(),
-        @JsonProperty("detailMovie" ) var detailMovie : DetailDoramaandDoramaMeta? = DetailDoramaandDoramaMeta(),
-        @JsonProperty("paginationEpisode" ) var paginationEpisode : PaginationEpisode? = PaginationEpisode(),
-        @JsonProperty("detailEpisode" ) var detailEpisode : DetailDoramaandDoramaMeta? = DetailDoramaandDoramaMeta(),
-        @JsonProperty("carrouselMovies" ) var carrouselMovies : ArrayList<ListDoramas>? = arrayListOf(),
-        @JsonProperty("paginationDorama" ) var paginationDorama : ListDoramas? = ListDoramas(),
-        @JsonProperty("paginationMovie" ) var paginationMovie : ListDoramas? = ListDoramas()
+    // ------------------------------------------------------------------ models
+
+    data class GqlRoot(
+        @JsonProperty("data") val data: GqlData? = null,
     )
 
-    data class ListDoramas (
-        @JsonProperty("_id"         ) var Id         : String?  = null,
-        @JsonProperty("name"        ) var name       : String?  = null,
-        @JsonProperty("name_es"     ) var nameEs     : String?  = null,
-        @JsonProperty("slug"        ) var slug       : String?  = null,
-        @JsonProperty("poster_path" ) var posterPath : String?  = null,
-        @JsonProperty("isTVShow"    ) var isTVShow   : Boolean? = null,
-        @JsonProperty("poster"      ) var poster     : String?  = null,
-        @JsonProperty("__typename"  ) var _typename  : String?  = null,
-        @JsonProperty("season_number" ) var seasonNumber : Int?    = null,
-        @JsonProperty("items"      ) var items     : ArrayList<ListDoramas>? = arrayListOf(),
+    data class GqlData(
+        @JsonProperty("paginationDorama") val paginationDorama: ItemPage? = null,
+        @JsonProperty("paginationMovie") val paginationMovie: ItemPage? = null,
+        @JsonProperty("searchFullDoramas") val searchFullDoramas: ItemPage? = null,
+        @JsonProperty("searchFullMovies") val searchFullMovies: ItemPage? = null,
+        @JsonProperty("paginationEpisode") val paginationEpisode: ItemPage? = null,
+        @JsonProperty("detailDorama") val detailDorama: Item? = null,
+        @JsonProperty("detailMovie") val detailMovie: Item? = null,
+        @JsonProperty("getEpisodeLinks") val getEpisodeLinks: Item? = null,
+        @JsonProperty("getMovieLinks") val getMovieLinks: Item? = null,
     )
 
-    data class DetailDoramaandDoramaMeta (
-        @JsonProperty("_id"              ) var Id             : String?           = null,
-        @JsonProperty("name"             ) var name           : String?           = null,
-        @JsonProperty("slug"             ) var slug           : String?           = null,
-        @JsonProperty("names"            ) var names          : String?           = null,
-        @JsonProperty("name_es"          ) var nameEs         : String?           = null,
-        @JsonProperty("overview"         ) var overview       : String?           = null,
-        @JsonProperty("languages"        ) var languages      : ArrayList<String>? = arrayListOf(),
-        @JsonProperty("poster_path"      ) var posterPath     : String?           = null,
-        @JsonProperty("backdrop_path"    ) var backdropPath   : String?           = null,
-        @JsonProperty("first_air_date"   ) var firstAirDate   : String?           = null,
-        @JsonProperty("episode_run_time" ) var episodeRunTime : ArrayList<Int>?    = arrayListOf(),
-        @JsonProperty("isTVShow"         ) var isTVShow       : Boolean?          = null,
-        @JsonProperty("premiere"         ) var premiere       : Boolean?          = null,
-        @JsonProperty("poster"           ) var poster         : String?           = null,
-        @JsonProperty("trailer"          ) var trailer        : String?           = null,
-        @JsonProperty("videos"           ) var videos         : ArrayList<String>? = arrayListOf(),
-        @JsonProperty("backdrop"         ) var backdrop       : String?           = null,
-        @JsonProperty("genres"           ) var genres         : ArrayList<GenresAndLabels>? = arrayListOf(),
-        @JsonProperty("labels"           ) var labels         : ArrayList<GenresAndLabels>? = arrayListOf(),
-        @JsonProperty("__typename"       ) var _typename      : String?           = null,
-        @JsonProperty("links_online"  ) var linksOnline  : ArrayList<LinksOnline>? = arrayListOf(),
-        @JsonProperty("still_path"     ) var stillPath     : String? = null,
-        @JsonProperty("episode_number" ) var episodeNumber : Int?    = null,
-        @JsonProperty("season_number"  ) var seasonNumber  : Int?    = null,
-        @JsonProperty("air_date"       ) var airDate       : String? = null,
-        @JsonProperty("serie_id"       ) var serieId       : String? = null,
-        @JsonProperty("season_poster"  ) var seasonPoster  : String? = null,
-        @JsonProperty("serie_poster"   ) var seriePoster   : String? = null,
+    data class ItemPage(
+        @JsonProperty("items") val items: List<Item>? = null,
+        @JsonProperty("pageInfo") val pageInfo: PageInfo? = null,
     )
 
-
-    data class LinksOnline (
-        @JsonProperty("page"   ) var page   : String? = null,
-        @JsonProperty("server" ) var server : String? = null,
-        @JsonProperty("link"   ) var link   : String? = null,
-        @JsonProperty("lang"   ) var lang   : String? = null
+    data class PageInfo(
+        @JsonProperty("hasNextPage") val hasNextPage: Boolean? = null,
     )
 
-    data class GenresAndLabels (
-        @JsonProperty("name"       ) var name      : String? = null,
-        @JsonProperty("slug"       ) var slug      : String? = null,
-        @JsonProperty("__typename" ) var _typename : String? = null
+    data class Item(
+        @JsonProperty("_id") val id: String? = null,
+        @JsonProperty("slug") val slug: String? = null,
+        @JsonProperty("name") val name: String? = null,
+        @JsonProperty("name_es") val nameEs: String? = null,
+        @JsonProperty("overview") val overview: String? = null,
+        @JsonProperty("poster") val poster: String? = null,
+        @JsonProperty("poster_path") val posterPath: String? = null,
+        @JsonProperty("backdrop") val backdrop: String? = null,
+        @JsonProperty("backdrop_path") val backdropPath: String? = null,
+        @JsonProperty("still_path") val stillPath: String? = null,
+        @JsonProperty("still_image") val stillImage: String? = null,
+        @JsonProperty("first_air_date") val firstAirDate: String? = null,
+        @JsonProperty("release_date") val releaseDate: String? = null,
+        @JsonProperty("episode_number") val episodeNumber: Int? = null,
+        @JsonProperty("season_number") val seasonNumber: Int? = null,
+        @JsonProperty("genres") val genres: List<Named>? = null,
+        @JsonProperty("seasons") val seasons: List<Item>? = null,
+        @JsonProperty("links_online") val linksOnline: List<LinkOnline>? = null,
     )
 
-
-    data class DoramasInfo (
-        @JsonProperty("id"   ) var id   : String? = null,
-        @JsonProperty("slug" ) var slug : String? = null,
-        @JsonProperty("type" ) var type : String? = null,
-        @JsonProperty("isTV" ) var isTV : Boolean? = null
+    data class Named(
+        @JsonProperty("name") val name: String? = null,
     )
 
-    data class PaginationEpisode (
-        @JsonProperty("items"      ) var items     : ArrayList<DetailDoramaandDoramaMeta> = arrayListOf(),
-        @JsonProperty("__typename" ) var _typename : String?          = null
+    data class LinkOnline(
+        @JsonProperty("server") val server: String? = null,
+        @JsonProperty("lang") val lang: String? = null,
+        @JsonProperty("link") val link: String? = null,
     )
+
+    /** What search results and `load()` carry in their url, so no extra lookup is needed. */
+    data class ItemRef(
+        @JsonProperty("id") val id: String? = null,
+        @JsonProperty("slug") val slug: String? = null,
+        @JsonProperty("type") val type: String? = null,
+    )
+
+    // ------------------------------------------------------------------ helpers
+
+    private suspend fun gql(query: String, variables: Map<String, Any?>): GqlData? {
+        val body = mapOf("query" to query, "variables" to variables)
+            .toJson()
+            .toRequestBody(mediaType)
+        return app.post(
+            API_URL,
+            headers = mapOf("Origin" to mainUrl, "Referer" to "$mainUrl/"),
+            requestBody = body,
+        ).parsedSafe<GqlRoot>()?.data
+    }
 
     private fun getImageUrl(link: String?): String? {
-        if (link == null) return null
-        return if (link.startsWith("/")) "https://image.tmdb.org/t/p/w1280/$link" else link
+        if (link.isNullOrBlank()) return null
+        return when {
+            link.startsWith("http") -> link
+            link.startsWith("/") -> "https://image.tmdb.org/t/p/w500$link"
+            else -> "https://image.tmdb.org/t/p/w500/$link"
+        }
     }
+
+    private fun Item.title(): String = name ?: nameEs ?: "Sin título"
+
+    private fun Item.image(): String? =
+        getImageUrl(poster) ?: getImageUrl(posterPath)
+
+    private fun Item.toSearchResponse(isMovie: Boolean): SearchResponse? {
+        val itemId = id ?: return null
+        val itemSlug = slug ?: return null
+        val data = ItemRef(itemId, itemSlug, if (isMovie) "Movie" else "Dorama").toJson()
+        return if (isMovie) {
+            newMovieSearchResponse(title(), data, TvType.Movie) { this.posterUrl = image() }
+        } else {
+            newTvSeriesSearchResponse(title(), data, TvType.AsianDrama) { this.posterUrl = image() }
+        }
+    }
+
+    // ------------------------------------------------------------------ main page
+
+    override val mainPage = mainPageOf(
+        "dorama" to "Doramas",
+        "movie" to "Películas",
+        "variety" to "Variedades",
+    )
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse? {
-        val items = ArrayList<HomePageList>()
-        val doramasBody = "{\"operationName\":\"listDoramasMobile\",\"variables\":{\"filter\":{\"isTVShow\":false},\"limit\":32,\"sort\":\"_ID_DESC\"},\"query\":\"query listDoramasMobile(\$limit: Int, \$skip: Int, \$sort: SortFindManyDoramaInput, \$filter: FilterFindManyDoramaInput) {\\n  listDoramas(limit: \$limit, skip: \$skip, sort: \$sort, filter: \$filter) {\\n    _id\\n    name\\n    name_es\\n    slug\\n    poster_path\\n    isTVShow\\n    poster\\n    __typename\\n  }\\n}\\n\"}"
-        val peliculasBody = "{\"operationName\":\"paginationMovie\",\"variables\":{\"perPage\":32,\"sort\":\"CREATEDAT_DESC\",\"filter\":{},\"page\":1},\"query\":\"query paginationMovie(\$page: Int, \$perPage: Int, \$sort: SortFindManyMovieInput, \$filter: FilterFindManyMovieInput) {\\n  paginationMovie(page: \$page, perPage: \$perPage, sort: \$sort, filter: \$filter) {\\n    count\\n    pageInfo {\\n      currentPage\\n      hasNextPage\\n      hasPreviousPage\\n      __typename\\n    }\\n    items {\\n      _id\\n      name\\n      name_es\\n      slug\\n      names\\n      poster_path\\n      poster\\n      __typename\\n    }\\n    __typename\\n  }\\n}\\n\"}"
-        val variedadesBody = "{\"operationName\":\"paginationDorama\",\"variables\":{\"perPage\":32,\"sort\":\"CREATEDAT_DESC\",\"filter\":{\"isTVShow\":true},\"page\":1},\"query\":\"query paginationDorama(\$page: Int, \$perPage: Int, \$sort: SortFindManyDoramaInput, \$filter: FilterFindManyDoramaInput) {\\n  paginationDorama(page: \$page, perPage: \$perPage, sort: \$sort, filter: \$filter) {\\n    count\\n    pageInfo {\\n      currentPage\\n      hasNextPage\\n      hasPreviousPage\\n      __typename\\n    }\\n    items {\\n      _id\\n      name\\n      name_es\\n      slug\\n      names\\n      poster_path\\n      backdrop_path\\n      isTVShow\\n      poster\\n      __typename\\n    }\\n    __typename\\n  }\\n}\\n\"}"
-        val doraresponse = app.post(doraflixapi, requestBody = doramasBody.toRequestBody(mediaType)).parsed<MainDoramas>()
-        val pelisrresponse = app.post(doraflixapi, requestBody = peliculasBody.toRequestBody(mediaType)).parsed<MainDoramas>()
-        val variedadesresponse = app.post(doraflixapi, requestBody = variedadesBody.toRequestBody(mediaType)).parsed<MainDoramas>()
-        val listdoramas = doraresponse.data?.listDoramas
-        val pelis = pelisrresponse.data?.paginationMovie?.items
-        val vari = variedadesresponse.data?.paginationDorama?.items
-        val home1 = listdoramas?.map { info ->
-            tasa(info)
+        val isMovie = request.data == "movie"
+        val result = if (isMovie) {
+            gql(
+                Q_PAGINATION_MOVIE,
+                mapOf("page" to page, "limit" to PAGE_SIZE, "sort" to "CREATEDAT_DESC"),
+            )?.paginationMovie
+        } else {
+            gql(
+                Q_PAGINATION_DORAMA,
+                mapOf(
+                    "page" to page,
+                    "limit" to PAGE_SIZE,
+                    "sort" to "CREATEDAT_DESC",
+                    "filter" to mapOf("isTVShow" to (request.data == "variety")),
+                ),
+            )?.paginationDorama
         }
-        val home2 = pelis?.map { info ->
-            tasa(info)
-        }
-        val home3 = vari?.map {info ->
-            tasa(info)
-        }
-
-        items.add(HomePageList("Doramas", home1!!))
-        items.add(HomePageList("Peliculas", home2!!))
-        items.add(HomePageList("Doramas 2", home3!!))
-        if (items.size <= 0) throw ErrorLoadingException()
-        return newHomePageResponse(items)
+        val items = result?.items.orEmpty().mapNotNull { it.toSearchResponse(isMovie) }
+        if (items.isEmpty()) throw ErrorLoadingException("Sin resultados")
+        return newHomePageResponse(
+            HomePageList(request.name, items),
+            hasNext = result?.pageInfo?.hasNextPage == true,
+        )
     }
 
-    private fun tasa(
-        info: ListDoramas
-    ): SearchResponse {
-        val title = info.name
-        val slug = info.slug
-        val poster = info.posterPath
-        val realposter = getImageUrl(poster)
-        val id = info.Id
-        val typename = info._typename
-        val istvShow = info.isTVShow
-        val data = "{\"id\":\"$id\",\"slug\":\"$slug\",\"type\":\"$typename\",\"isTV\":$istvShow}"
-
-        return newTvSeriesSearchResponse(
-            title!!,
-            data,
-            TvType.AsianDrama,
-        ){
-            this.posterUrl = realposter
-        }
-    }
+    // ------------------------------------------------------------------ search
 
     override suspend fun search(query: String): List<SearchResponse> {
-        val search = ArrayList<SearchResponse>()
-        val bodyjson = "{\"operationName\":\"searchAll\",\"variables\":{\"input\":\"$query\"},\"query\":\"query searchAll(\$input: String!) {\\n  searchDorama(input: \$input, limit: 5) {\\n    _id\\n    slug\\n    name\\n    name_es\\n    poster_path\\n  isTVShow\\n  poster\\n    __typename\\n  }\\n  searchMovie(input: \$input, limit: 5) {\\n    _id\\n    name\\n    name_es\\n    slug\\n    poster_path\\n    poster\\n    __typename\\n  }\\n}\\n\"}"
-        val response = app.post(doraflixapi, requestBody = bodyjson.toRequestBody(mediaType)).parsed<MainDoramas>()
-        val searchDorama = response.data?.searchDorama
-        val searchMovie = response.data?.searchMovie
-        if (searchDorama!!.isNotEmpty() || searchMovie!!.isNotEmpty())  {
-            searchDorama.map { info->
-                search.add(tasa(info))
-            }
-            searchMovie?.map {info ->
-                search.add(tasa(info))
-            }
-        }
-        return search
+        val vars = mapOf("input" to query, "page" to 1, "perPage" to 20, "fuzzy" to true)
+        val data = gql(Q_SEARCH_DORAMAS, vars)
+        val movies = gql(Q_SEARCH_MOVIES, vars)
+        val doramas = data?.searchFullDoramas?.items.orEmpty().mapNotNull { it.toSearchResponse(false) }
+        val films = movies?.searchFullMovies?.items.orEmpty().mapNotNull { it.toSearchResponse(true) }
+        return doramas + films
     }
+
+    // ------------------------------------------------------------------ load
 
     override suspend fun load(url: String): LoadResponse? {
-        //There's ton of shit here
-        val fixed = url.substringAfter("https://www.comamosramen.com/")
-        val parse = parseJson<DoramasInfo>(fixed)
-        val type = parse.type
-        val tvType = if (type!!.contains("Dorama")) TvType.AsianDrama else TvType.Movie
-        val sluginfo = parse.slug
-        val isMovie = tvType == TvType.Movie
-        val id = parse.id
-        val detailMovieBody = "{\"operationName\":\"detailMovieExtra\",\"variables\":{\"slug\":\"$sluginfo\"},\"query\":\"query detailMovieExtra(\$slug: String!) {\\n  detailMovie(filter: {slug: \$slug}) {\\n    name\\n    name_es\\n    overview\\n    languages\\n    popularity\\n  poster_path\\n poster\\n  backdrop_path\\n    backdrop\\n    links_online\\n    __typename\\n genres {\\n      name\\n      slug\\n      __typename\\n    }\\n labels {\\n      name\\n      slug\\n      __typename\\n    }\\n  }\\n}\\n\"}"
-        val detailDoramaRequestbody = "{\"operationName\":\"detailDorama\",\"variables\":{\"slug\":\"$sluginfo\"},\"query\":\"query detailDorama(\$slug: String!) {\\n  detailDorama(filter: {slug: \$slug}) {\\n    _id\\n    name\\n    slug\\n    cast\\n    names\\n    name_es\\n    overview\\n    languages\\n    poster_path\\n    backdrop_path\\n    first_air_date\\n    episode_run_time\\n    isTVShow\\n    premiere\\n    poster\\n    trailer\\n    videos\\n    backdrop\\n    genres {\\n      name\\n      slug\\n      __typename\\n    }\\n    labels {\\n      name\\n      slug\\n      __typename\\n    }\\n    __typename\\n  }\\n}\\n\"}"
-        val metadataRequestBody = if (!isMovie) detailDoramaRequestbody.toRequestBody(mediaType) else detailMovieBody.toRequestBody(mediaType)
-        val metadatarequest = app.post(doraflixapi, requestBody = metadataRequestBody).parsed<MainDoramas>()
-        val metaInfo = if (isMovie) metadatarequest.data?.detailMovie else metadatarequest.data?.detailDorama
-        val title = metaInfo?.name
-        val plot = metaInfo?.overview
-        val posterinfo = metaInfo?.poster ?: metaInfo?.posterPath ?: ""
-        val poster = getImageUrl(posterinfo)
-        val backgroundPosterinfo = metaInfo?.backdrop ?: metaInfo?.backdropPath ?: ""
-        val bgposter = getImageUrl(backgroundPosterinfo)
-        val tags = ArrayList<String>()
-        val tags1 = metaInfo?.genres?.map { tags.add(it.name!!) }
-        val tags2 = metaInfo?.labels?.map { tags.add(it.name!!) }
-        val episodes = ArrayList<Episode>()
-        var movieData: String? = ""
-        val datatwo = "{\"id\":\"${parse.id}\",\"slug\":\"${parse.slug}\",\"type\":\"${parse.type}\",\"isTV\":${parse.isTV}}"
-
-        if (!isMovie) {
-            val listSeasonsbody = "{\"operationName\":\"listSeasons\",\"variables\":{\"serie_id\":\"$id\"},\"query\":\"query listSeasons(\$serie_id: MongoID!) {\\n  listSeasons(sort: NUMBER_ASC, filter: {serie_id: \$serie_id}) {\\n    slug\\n    season_number\\n    poster_path\\n    air_date\\n    serie_name\\n    poster\\n    backdrop\\n    __typename\\n  }\\n}\\n\"}"
-            val response = app.post(doraflixapi, requestBody = listSeasonsbody.toRequestBody(mediaType)).parsed<MainDoramas>()
-            response.data?.listSeasons?.map {
-                val seasonNum = it.seasonNumber
-                val paginationepisodesBody = "{\"operationName\":\"listEpisodesPagination\",\"variables\":{\"serie_id\":\"$id\",\"season_number\":$seasonNum,\"page\":1},\"query\":\"query listEpisodesPagination(\$page: Int!, \$serie_id: MongoID!, \$season_number: Float!) {\\n  paginationEpisode(\\n    page: \$page\\n    perPage: 1000\\n    sort: NUMBER_ASC\\n    filter: {type_serie: \\\"dorama\\\", serie_id: \$serie_id, season_number: \$season_number}\\n  ) {\\n       items {\\n      _id\\n      name\\n      still_path\\n   overview\\n   episode_number\\n      season_number\\n      air_date\\n      slug\\n      serie_id\\n   season_poster\\n      serie_poster\\n      poster\\n      backdrop\\n      __typename\\n    }\\n    pageInfo {\\n      hasNextPage\\n      __typename\\n    }\\n    __typename\\n  }\\n}\\n\"}"
-                val episodesReq = app.post(doraflixapi, requestBody = paginationepisodesBody.toRequestBody(mediaType)).parsed<MainDoramas>()
-                episodesReq.data?.paginationEpisode?.items?.map {
-                    val season = it.seasonNumber
-                    val epnum = it.episodeNumber
-                    val epSlug = it.slug
-                    val epthumb = getImageUrl(it.stillPath)
-                    val name = it.name
-                    episodes.add(
-                        newEpisode(
-                            epSlug!!,
-                        ){
-                            this.name = name
-                            this.season = season
-                            this.episode= epnum
-                            this.posterUrl= epthumb
-
-                        })
-                }
-            }
-        } else if (isMovie) {
-            val linksJson = metaInfo?.linksOnline?.toJson()
-            movieData = linksJson
-        }
-        return when (tvType) {
-            TvType.AsianDrama -> {
-                newTvSeriesLoadResponse(title!!,
-                    datatwo, tvType, episodes,){
-                    this.posterUrl = poster
-                    this.backgroundPosterUrl = bgposter
-                    this.plot = plot
-                    this.tags = tags.distinct().toList()
-                }
-            }
-            TvType.Movie -> {
-                newMovieLoadResponse(title!!, datatwo, tvType, movieData){
-                    this.posterUrl = poster
-                    this.plot = plot
-                    this.backgroundPosterUrl = bgposter
-                    this.tags = tags.distinct().toList()
-                }
-            }
-            else -> null
-        }
-
+        val ref = parseJson<ItemRef>(url)
+        val slug = ref.slug ?: return null
+        return if (ref.type == "Movie") loadMovie(url, slug) else loadDorama(url, slug)
     }
 
-    private fun getLangById(id: String): String{
-        return when(id){
+    private suspend fun loadDorama(url: String, slug: String): LoadResponse? {
+        val detail = gql(Q_DETAIL_DORAMA, mapOf("slug" to slug))?.detailDorama ?: return null
+        val serieId = detail.id ?: return null
+
+        val episodes = ArrayList<Episode>()
+        detail.seasons.orEmpty().mapNotNull { it.seasonNumber }.sorted().forEach { seasonNumber ->
+            var page = 1
+            while (page <= MAX_EPISODE_PAGES) {
+                val res = gql(
+                    Q_EPISODES,
+                    mapOf(
+                        "page" to page,
+                        "limit" to EPISODES_PAGE_SIZE,
+                        "serie_id" to serieId,
+                        "season_number" to seasonNumber,
+                    ),
+                )?.paginationEpisode
+                res?.items.orEmpty().forEach { ep ->
+                    val epId = ep.id ?: return@forEach
+                    episodes.add(
+                        newEpisode("$EPISODE_PREFIX$epId") {
+                            this.name = ep.name
+                            this.season = ep.seasonNumber ?: seasonNumber
+                            this.episode = ep.episodeNumber
+                            this.posterUrl = getImageUrl(ep.stillImage) ?: getImageUrl(ep.stillPath)
+                        }
+                    )
+                }
+                if (res?.pageInfo?.hasNextPage != true) break
+                page++
+            }
+        }
+
+        return newTvSeriesLoadResponse(detail.title(), url, TvType.AsianDrama, episodes) {
+            this.posterUrl = detail.image()
+            this.backgroundPosterUrl = getImageUrl(detail.backdrop) ?: getImageUrl(detail.backdropPath)
+            this.plot = detail.overview
+            this.tags = detail.genres.orEmpty().mapNotNull { it.name }.distinct()
+            this.year = detail.firstAirDate?.take(4)?.toIntOrNull()
+        }
+    }
+
+    private suspend fun loadMovie(url: String, slug: String): LoadResponse? {
+        val detail = gql(Q_DETAIL_MOVIE, mapOf("slug" to slug))?.detailMovie ?: return null
+        val movieId = detail.id ?: return null
+        // Link urls are signed and expire, so only the id is stored and links are fetched on play.
+        return newMovieLoadResponse(detail.title(), url, TvType.Movie, "$MOVIE_PREFIX$movieId") {
+            this.posterUrl = detail.image()
+            this.backgroundPosterUrl = getImageUrl(detail.backdrop) ?: getImageUrl(detail.backdropPath)
+            this.plot = detail.overview
+            this.tags = detail.genres.orEmpty().mapNotNull { it.name }.distinct()
+            this.year = detail.releaseDate?.take(4)?.toIntOrNull()
+        }
+    }
+
+    // ------------------------------------------------------------------ links
+
+    private fun getLangById(id: String?): String? {
+        return when (id) {
             "13109" -> "Coreano"
             "13110" -> "Japones"
             "13111" -> "Mandarin"
@@ -283,6 +322,26 @@ class DoramasFlixProvider:MainAPI() {
         }
     }
 
+    /**
+     * The API hands out `embedshortener.co/e/<jwt>` urls whose payload carries the real embed url
+     * base64-encoded in `link`. Decoding it saves a request and avoids the shortener's expiry.
+     */
+    private fun resolveLink(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        if (!raw.contains("embedshortener")) return raw
+        return try {
+            val payload = raw.substringAfter("/e/").split(".").getOrNull(1) ?: return raw
+            val json = base64Decode(payload.fixBase64())
+            val encoded = Regex(""""link"\s*:\s*"([^"]+)"""").find(json)?.groupValues?.get(1)
+                ?: return raw
+            base64Decode(encoded.fixBase64())
+        } catch (e: Exception) {
+            raw
+        }
+    }
+
+    private fun String.fixBase64(): String =
+        replace('-', '+').replace('_', '/').let { it + "=".repeat((4 - it.length % 4) % 4) }
 
     override suspend fun loadLinks(
         data: String,
@@ -290,50 +349,26 @@ class DoramasFlixProvider:MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        if (data.contains("link")) {
-            val parse = parseJson<List<LinksOnline>>(data)
-            parse.map {
-                val link = it.link
-                loadSourceNameExtractor(getLangById(it.lang ?: ""),fixHostsLinks(link!!), data, subtitleCallback, callback)
-            }
-        } else {
-            val episodeslinkRequestbody = "{\"operationName\":\"GetEpisodeLinks\",\"variables\":{\"episode_slug\":\"${data.replaceFirst("$mainUrl/", "")}\"},\"query\":\"query GetEpisodeLinks(\$episode_slug: String!) {\\n  detailEpisode(filter: {slug: \$episode_slug, type_serie: \\\"dorama\\\"}) {\\n    links_online\\n   }\\n}\\n\"}"
-            val request = app.post(doraflixapi, requestBody = episodeslinkRequestbody.toRequestBody(mediaType)).parsedSafe<MainDoramas>()
-            //val test = app.post(doraflixapi, requestBody = episodeslinkRequestbody.toRequestBody(mediaType)).text
-            //println("TESTEO $test")
-            request?.data?.detailEpisode?.linksOnline?.map {
-                val link = it.link?.replace("https://swdyu.com","https://streamwish.to")?.replace("https://uqload.to","https://uqload.co")
-                //println("LINK $link")
-                loadSourceNameExtractor(getLangById(it.lang ?: ""),fixHostsLinks(link!!), data, subtitleCallback, callback)
-            }
+        // newEpisode/newMovieLoadResponse may prefix a relative data string with mainUrl.
+        val key = data.substringAfterLast('/')
+        val links = when {
+            key.startsWith(MOVIE_PREFIX) ->
+                gql(Q_MOVIE_LINKS, mapOf("id" to key.removePrefix(MOVIE_PREFIX), "app" to APP_ID))
+                    ?.getMovieLinks?.linksOnline
+
+            key.startsWith(EPISODE_PREFIX) ->
+                gql(Q_EPISODE_LINKS, mapOf("id" to key.removePrefix(EPISODE_PREFIX), "app" to APP_ID))
+                    ?.getEpisodeLinks?.linksOnline
+
+            else -> null
+        }.orEmpty()
+        if (links.isEmpty()) return false
+
+        links.amap { link ->
+            val url = resolveLink(link.link)?.let { fixHostsLinks(it) } ?: return@amap
+            loadSourceNameExtractor(getLangById(link.lang), url, mainUrl, subtitleCallback, callback)
         }
         return true
-    }
-}
-
-suspend fun loadSourceNameExtractor(
-    source: String,
-    url: String,
-    referer: String? = null,
-    subtitleCallback: (SubtitleFile) -> Unit,
-    callback: (ExtractorLink) -> Unit,
-) {
-    loadExtractor(url, referer, subtitleCallback) { link ->
-        CoroutineScope(Dispatchers.IO).launch {
-            callback.invoke(
-                newExtractorLink(
-                    "$source[${link.source}]",
-                    "$source[${link.source}]",
-                    link.url,
-                ) {
-                    this.quality = link.quality
-                    this.type = link.type
-                    this.referer = link.referer
-                    this.headers = link.headers
-                    this.extractorData = link.extractorData
-                }
-            )
-        }
     }
 }
 
@@ -349,8 +384,8 @@ fun fixHostsLinks(url: String): String {
         .replaceFirst("https://filemoon.link", "https://filemoon.sx")
         .replaceFirst("https://sblona.com", "https://watchsb.com")
         .replaceFirst("https://lulu.st", "https://lulustream.com")
+        .replaceFirst("https://uqload.to", "https://uqload.co")
         .replaceFirst("https://uqload.io", "https://uqload.com")
         .replaceFirst("https://uqload.cx", "https://uqload.com")
         .replaceFirst("https://do7go.com", "https://dood.la")
 }
-
