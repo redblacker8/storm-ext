@@ -10,10 +10,8 @@ import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.loadExtractor
 import com.lagradost.cloudstream3.utils.newExtractorLink
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import java.net.URLEncoder
+import java.util.concurrent.CopyOnWriteArrayList
 
 class AllCalidadProvider : MainAPI() {
     override var mainUrl = "https://allcalidad.re"
@@ -177,24 +175,24 @@ class AllCalidadProvider : MainAPI() {
         player.embeds.forEach { embed ->
             val url = embed.url ?: return@forEach
             if (!url.startsWith("http")) return@forEach
-            runCatching {
-                loadExtractor(url, mainUrl, subtitleCallback) { link ->
-                    CoroutineScope(Dispatchers.IO).launch {
-                        callback(
-                            newExtractorLink(
-                                link.source,
-                                "${embed.lang ?: "Server"} · ${embed.quality ?: "HD"} · ${link.name}",
-                                link.url,
-                                link.type,
-                            ) {
-                                this.quality = link.quality
-                                this.referer = link.referer
-                                this.headers = link.headers
-                                this.extractorData = link.extractorData
-                            }
-                        )
+            // Collect first, emit afterwards: links must be delivered before loadLinks returns
+            // (the app's Provider test counts them at that point).
+            val found = CopyOnWriteArrayList<ExtractorLink>()
+            runCatching { loadExtractor(url, mainUrl, subtitleCallback) { found.add(it) } }
+            found.forEach { link ->
+                callback(
+                    newExtractorLink(
+                        link.source,
+                        "${embed.lang ?: "Server"} · ${embed.quality ?: "HD"} · ${link.name}",
+                        link.url,
+                        link.type,
+                    ) {
+                        this.quality = link.quality
+                        this.referer = link.referer
+                        this.headers = link.headers
+                        this.extractorData = link.extractorData
                     }
-                }
+                )
             }
         }
 
@@ -202,34 +200,30 @@ class AllCalidadProvider : MainAPI() {
             val url = dl.url ?: return@forEach
             val label = "${dl.lang ?: "Server"} · ${dl.quality ?: "HD"}"
             if (url.startsWith("magnet:")) {
-                CoroutineScope(Dispatchers.IO).launch {
+                callback(
+                    newExtractorLink(
+                        "Torrent",
+                        "$label · ${dl.server ?: "Magnet"}",
+                        url,
+                        ExtractorLinkType.MAGNET,
+                    )
+                )
+            } else if (url.startsWith("http")) {
+                val found = CopyOnWriteArrayList<ExtractorLink>()
+                runCatching { loadExtractor(url, mainUrl, subtitleCallback) { found.add(it) } }
+                found.forEach { link ->
                     callback(
                         newExtractorLink(
-                            "Torrent",
-                            "$label · ${dl.server ?: "Magnet"}",
-                            url,
-                            ExtractorLinkType.MAGNET,
-                        )
-                    )
-                }
-            } else if (url.startsWith("http")) {
-                runCatching {
-                    loadExtractor(url, mainUrl, subtitleCallback) { link ->
-                        CoroutineScope(Dispatchers.IO).launch {
-                            callback(
-                                newExtractorLink(
-                                    link.source,
-                                    "$label · ${link.name}",
-                                    link.url,
-                                    link.type,
-                                ) {
-                                    this.quality = link.quality
-                                    this.referer = link.referer
-                                    this.headers = link.headers
-                                }
-                            )
+                            link.source,
+                            "$label · ${link.name}",
+                            link.url,
+                            link.type,
+                        ) {
+                            this.quality = link.quality
+                            this.referer = link.referer
+                            this.headers = link.headers
                         }
-                    }
+                    )
                 }
             }
         }

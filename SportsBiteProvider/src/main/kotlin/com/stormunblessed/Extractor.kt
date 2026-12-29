@@ -8,9 +8,7 @@ import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.loadExtractor
 import com.lagradost.cloudstream3.utils.newExtractorLink
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
+import java.util.concurrent.CopyOnWriteArrayList
 
 class EmbedSports : ExtractorApi() {
     override val name = "EmbedSports"
@@ -129,22 +127,25 @@ suspend fun loadSourceNameExtractor(
     subtitleCallback: (SubtitleFile) -> Unit,
     callback: (ExtractorLink) -> Unit,
 ) {
-    loadExtractor(url, referer, subtitleCallback) { link ->
-        CoroutineScope(Dispatchers.IO).launch {
-            val name = standardSourceName(lang, link.source)
-            callback.invoke(
-                newExtractorLink(
-                    link.source,
-                    name,
-                    link.url,
-                ) {
-                    this.quality = link.quality
-                    this.type = link.type
-                    this.referer = link.referer
-                    this.headers = link.headers
-                    this.extractorData = link.extractorData
-                }
-            )
-        }
+    // newExtractorLink is suspend while loadExtractor's callback is not: collect first and emit
+    // afterwards in this coroutine, so every link is delivered before loadLinks returns
+    // (the app's Provider test counts links at that point).
+    val found = CopyOnWriteArrayList<ExtractorLink>()
+    loadExtractor(url, referer, subtitleCallback) { found.add(it) }
+    found.forEach { link ->
+        val name = standardSourceName(lang, link.source)
+        callback.invoke(
+            newExtractorLink(
+                link.source,
+                name,
+                link.url,
+            ) {
+                this.quality = link.quality
+                this.type = link.type
+                this.referer = link.referer
+                this.headers = link.headers
+                this.extractorData = link.extractorData
+            }
+        )
     }
 }

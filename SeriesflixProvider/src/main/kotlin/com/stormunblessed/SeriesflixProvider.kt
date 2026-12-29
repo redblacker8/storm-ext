@@ -3,9 +3,7 @@ package com.lagradost.cloudstream3.movieproviders
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.LoadResponse.Companion.addDuration
 import com.lagradost.cloudstream3.mvvm.logError
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
+import java.util.concurrent.CopyOnWriteArrayList
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.loadExtractor
@@ -235,29 +233,30 @@ class SeriesflixProvider : MainAPI() {
                     )
                 } catch (_: Exception) { null }
                 if (decodedUrl?.startsWith("http") == true) {
-                    loadExtractor(decodedUrl, data, subtitleCallback) { link ->
-                        CoroutineScope(Dispatchers.IO).launch {
-                            callback.invoke(newExtractorLink(link.source, "$lang$server - ${link.name}", link.url) {
-                                this.quality = link.quality
-                                this.type = link.type
-                                this.referer = link.referer
-                                this.headers = link.headers
-                            })
-                        }
+                    // Collect first, emit afterwards: links must be delivered before loadLinks returns.
+                    val found = CopyOnWriteArrayList<ExtractorLink>()
+                    loadExtractor(decodedUrl, data, subtitleCallback) { found.add(it) }
+                    found.forEach { link ->
+                        callback.invoke(newExtractorLink(link.source, "$lang$server - ${link.name}", link.url) {
+                            this.quality = link.quality
+                            this.type = link.type
+                            this.referer = link.referer
+                            this.headers = link.headers
+                        })
                     }
                 }
             } else {
                 val decodelink = fixHostsLinks(rawUrl)
                 if (decodelink.startsWith("http")) {
-                    loadExtractor(decodelink, data, subtitleCallback) { link ->
-                        CoroutineScope(Dispatchers.IO).launch {
-                            callback.invoke(newExtractorLink(link.source, "$lang - ${link.name}", link.url) {
-                                this.quality = link.quality
-                                this.type = link.type
-                                this.referer = link.referer
-                                this.headers = link.headers
-                            })
-                        }
+                    val found = CopyOnWriteArrayList<ExtractorLink>()
+                    loadExtractor(decodelink, data, subtitleCallback) { found.add(it) }
+                    found.forEach { link ->
+                        callback.invoke(newExtractorLink(link.source, "$lang - ${link.name}", link.url) {
+                            this.quality = link.quality
+                            this.type = link.type
+                            this.referer = link.referer
+                            this.headers = link.headers
+                        })
                     }
                 }
             }
