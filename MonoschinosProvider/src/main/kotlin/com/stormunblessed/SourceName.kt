@@ -1,10 +1,13 @@
 package com.lagradost.cloudstream3.animeproviders
 
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.channels.consumeEach
+import kotlinx.coroutines.channels.Channel
 import com.lagradost.cloudstream3.SubtitleFile
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.loadExtractor
 import com.lagradost.cloudstream3.utils.newExtractorLink
-import java.util.concurrent.CopyOnWriteArrayList
 
 /**
  * Extension name this module's link labels must end with (AGENTS.md "Source-name standard").
@@ -56,21 +59,27 @@ suspend fun loadSourceNameExtractor(
     subtitleCallback: (SubtitleFile) -> Unit,
     callback: (ExtractorLink) -> Unit,
 ) {
-    val found = CopyOnWriteArrayList<ExtractorLink>()
-    loadExtractor(url, referer, subtitleCallback) { found.add(it) }
-    found.forEach { link ->
-        callback.invoke(
-            newExtractorLink(
-                link.source,
-                standardSourceName(lang, link.source),
-                link.url,
-            ) {
-                this.quality = link.quality
-                this.type = link.type
-                this.referer = link.referer
-                this.headers = link.headers
-                this.extractorData = link.extractorData
-            }
-        )
+    // newExtractorLink is suspend while loadExtractor's callback is not: links go through a channel and
+    // are emitted as they arrive, but loadLinks still waits for every extractor to finish.
+    coroutineScope {
+        val found = Channel<ExtractorLink>(Channel.UNLIMITED)
+        launch {
+            try { loadExtractor(url, referer, subtitleCallback) { found.trySend(it) } } finally { found.close() }
+        }
+        found.consumeEach { link ->
+            callback.invoke(
+                newExtractorLink(
+                    link.source,
+                    standardSourceName(lang, link.source),
+                    link.url,
+                ) {
+                    this.quality = link.quality
+                    this.type = link.type
+                    this.referer = link.referer
+                    this.headers = link.headers
+                    this.extractorData = link.extractorData
+                }
+            )
+        }
     }
 }

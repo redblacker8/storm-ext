@@ -1,5 +1,9 @@
 package com.stormunblessed
 
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.channels.consumeEach
+import kotlinx.coroutines.channels.Channel
 import android.util.Base64
 import android.util.Log
 import com.fasterxml.jackson.annotation.JsonProperty
@@ -8,7 +12,6 @@ import com.lagradost.cloudstream3.utils.AppUtils
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.loadExtractor
 import com.lagradost.cloudstream3.utils.newExtractorLink
-import java.util.concurrent.CopyOnWriteArrayList
 
 class HDFullProvider : MainAPI() {
     override var mainUrl = "https://hdfull.love"
@@ -328,25 +331,28 @@ suspend fun loadSourceNameExtractor(
     subtitleCallback: (SubtitleFile) -> Unit,
     callback: (ExtractorLink) -> Unit,
 ) {
-    // newExtractorLink is suspend while loadExtractor's callback is not: collect first and emit
-    // afterwards in this coroutine, so every link is delivered before loadLinks returns
-    // (the app's Provider test counts links at that point).
-    val found = CopyOnWriteArrayList<ExtractorLink>()
-    loadExtractor(url, referer, subtitleCallback) { found.add(it) }
-    found.forEach { link ->
-        callback.invoke(
-            newExtractorLink(
-                link.source,
-                standardSourceName(lang, link.source),
-                link.url,
-            ) {
-                this.quality = link.quality
-                this.type = link.type
-                this.referer = link.referer
-                this.headers = link.headers
-                this.extractorData = link.extractorData
-            }
-        )
+    // newExtractorLink is suspend while loadExtractor's callback is not: links go through a channel and
+    // are emitted as they arrive, but loadLinks still waits for every extractor to finish.
+    coroutineScope {
+        val found = Channel<ExtractorLink>(Channel.UNLIMITED)
+        launch {
+            try { loadExtractor(url, referer, subtitleCallback) { found.trySend(it) } } finally { found.close() }
+        }
+        found.consumeEach { link ->
+            callback.invoke(
+                newExtractorLink(
+                    link.source,
+                    standardSourceName(lang, link.source),
+                    link.url,
+                ) {
+                    this.quality = link.quality
+                    this.type = link.type
+                    this.referer = link.referer
+                    this.headers = link.headers
+                    this.extractorData = link.extractorData
+                }
+            )
+        }
     }
 }
 
