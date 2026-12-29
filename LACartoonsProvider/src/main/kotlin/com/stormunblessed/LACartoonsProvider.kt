@@ -108,11 +108,11 @@ class LACartoonsProvider:MainAPI() {
             if (src.contains("ok.ru/") || src.contains("m.ok.ru/")) {
                 // OK.ru embeds: the built-in Odnoklassniki extractor can't parse
                 // the &quot;-encoded JSON in the embed page, so we handle them directly.
-                handleOkRuEmbed(src, callback)
+                handleOkRuEmbed(lang, src, callback)
             } else {
                 // Other hosts: use the standard extractor pipeline.
                 val fixed = fixHostsLinks(src.replace("https://short.ink/", "https://abysscdn.com/?v="))
-                loadExtractor(fixed, data, subtitleCallback, callback)
+                loadSourceNameExtractor(lang, fixed, data, subtitleCallback, callback)
             }
         }
 
@@ -126,6 +126,7 @@ class LACartoonsProvider:MainAPI() {
  * the &quot;-encoded JSON in the current OK.ru embed page format.
  */
 private suspend fun handleOkRuEmbed(
+    lang: String?,
     embedUrl: String,
     callback: (ExtractorLink) -> Unit
 ) {
@@ -179,7 +180,7 @@ private suspend fun handleOkRuEmbed(
         callback.invoke(
             newExtractorLink(
                 source = "OkRuSSL",
-                name = "OkRuSSL",
+                name = standardSourceName(lang, "OkRu"),
                 url = rawUrl,
                 type = INFER_TYPE,
             ) {

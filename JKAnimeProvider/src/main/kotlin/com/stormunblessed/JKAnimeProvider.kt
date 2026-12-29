@@ -245,7 +245,7 @@ class JKAnimeProvider : MainAPI() {
         m3u8: Boolean
     ): Boolean {
         callback(
-            newExtractorLink(name, name, url, ExtractorLinkType.M3U8){
+            newExtractorLink(name, standardSourceName(lang, name), url, ExtractorLinkType.M3U8){
                 this.referer = referer
                 this.quality = getQualityFromName(quality)
             }
@@ -269,7 +269,7 @@ class JKAnimeProvider : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit)
     {
-        loadExtractor(url
+        loadSourceNameExtractor(lang, url
             .replaceFirst("https://hglink.to", "https://streamwish.to")
             .replaceFirst("https://swdyu.com","https://streamwish.to")
             .replaceFirst("https://mivalyo.com", "https://vidhidepro.com")

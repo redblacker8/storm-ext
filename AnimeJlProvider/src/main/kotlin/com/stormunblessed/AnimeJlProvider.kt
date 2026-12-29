@@ -178,7 +178,8 @@ class AnimeJlProvider : MainAPI() {
                                         cookies = mapOf("t" to token, "b" to back, "s" to sh)
                                     ).document
                                     doc.selectFirst("div#player iframe")?.attr("src")?.let {
-                                        loadExtractor(
+                                        loadSourceNameExtractor(
+                                            lang,
                                             fixHostsLinks(it),
                                             data,
                                             subtitleCallback,
@@ -190,7 +191,8 @@ class AnimeJlProvider : MainAPI() {
                         } else {
 //                            TODO
 //                            https://www.burstcloud.co/embed/8b2eb5f8bb2aef82451b49434eae3a51032d97ec441ad065ec3b7d4353f38ed6/Kimetsu%20No%20Yaiba%20Castillo%20Infinito%20Latino.mp4
-                            loadExtractor(
+                            loadSourceNameExtractor(
+                                lang,
                                 fixHostsLinks(it),
                                 data,
                                 subtitleCallback,

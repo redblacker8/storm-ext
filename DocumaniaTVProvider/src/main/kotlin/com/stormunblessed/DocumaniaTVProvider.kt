@@ -216,8 +216,8 @@ class DocumaniaTVProvider : MainAPI() {
             videoUrl = videoUrl.replace("\\/", "/")
             callback.invoke(
                 newExtractorLink(
-                    source = name,
-                    name = name,
+                    source = "Directo",
+                    name = standardSourceName(lang, "Directo"),
                     url = videoUrl,
                 ) {
                     this.referer = "$mainUrl/"

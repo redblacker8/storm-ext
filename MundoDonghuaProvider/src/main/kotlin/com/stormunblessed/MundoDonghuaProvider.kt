@@ -5,6 +5,7 @@ import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.M3u8Helper.Companion.generateM3u8
 import com.lagradost.cloudstream3.utils.getAndUnpack
+import com.lagradost.cloudstream3.utils.newExtractorLink
 import com.lagradost.cloudstream3.utils.loadExtractor
 import java.util.*
 import kotlin.collections.ArrayList
@@ -165,7 +166,7 @@ class MundoDonghuaProvider : MainAPI() {
                     val unpack = getAndUnpack(it).replace("diasfem", "embedsito")
                     fetchUrls(unpack).amap { url ->
                         val newUrl = url.replace("https://sbbrisk.com", "https://watchsb.com")
-                        loadExtractor(newUrl, data, subtitleCallback, callback)
+                        loadSourceNameExtractor(lang, newUrl, data, subtitleCallback, callback)
                     }
                     if (unpack.contains("protea_tab")) {
                         val protearegex = Regex("protea_tab.*slug.*\\\"(.*)\\\".*,type")
@@ -179,7 +180,7 @@ class MundoDonghuaProvider : MainAPI() {
                             val vidID = idReg.find(aa3)?.destructured?.component1()
                             if (!vidID.isNullOrEmpty()) {
                                 val newLink = "https://www.dailymotion.com/embed/video/$vidID"
-                                loadExtractor(newLink, subtitleCallback, callback)
+                                loadSourceNameExtractor(lang, newLink, null, subtitleCallback, callback)
                             }
                         }
                     }
@@ -189,7 +190,16 @@ class MundoDonghuaProvider : MainAPI() {
                         if (!aass.isNullOrEmpty()) {
                             val test = app.get(aass).text
                             if (test.contains(Regex("#EXTM3U"))) {
-                                generateM3u8("Asura", aass, "").forEach(callback)
+                                generateM3u8("Asura", aass, "").forEach { m ->
+                                    callback(
+                                        newExtractorLink("Asura", standardSourceName(lang, "Asura"), m.url) {
+                                            this.quality = m.quality
+                                            this.type = m.type
+                                            this.referer = m.referer
+                                            this.headers = m.headers
+                                        }
+                                    )
+                                }
                             }
                         }
                     }

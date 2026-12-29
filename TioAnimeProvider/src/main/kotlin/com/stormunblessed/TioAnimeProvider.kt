@@ -157,7 +157,7 @@ class TioAnimeProvider : MainAPI() {
                     it.replace("https://embedsb.com/e/", "https://watchsb.com/e/")
                         .replace("https://ok.ru", "http://ok.ru")
                 }.amap {
-                    loadExtractor(it, subtitleCallback, callback)
+                    loadSourceNameExtractor(lang, it, null, subtitleCallback, callback)
                 }
             }
         }
