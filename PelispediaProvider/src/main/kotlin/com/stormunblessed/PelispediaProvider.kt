@@ -156,7 +156,7 @@ class PelispediaProvider:MainAPI() {
             val trembedlink = it.attr("data-src")
             val tremrequest = app.get(trembedlink).document
             val link = tremrequest.selectFirst("div.Video iframe")!!.attr("src")
-            loadExtractor(link, data, subtitleCallback, callback)
+            loadSourceNameExtractor(lang, link, data, subtitleCallback, callback)
         }
         return true
     }

@@ -228,14 +228,15 @@ class PeliculasFlixProvider:MainAPI() {
         val links = parseJson<ArrayList<LinksOnline>>(data)
         links.amap { info ->
             val link = info.link ?: return@amap
-            val lang = info.lang?.let { l ->
+            // Null when the site sends no language: the standard label then falls back to the provider lang.
+            val linkLang = info.lang?.let { l ->
                 when (l) {
                     "38"  -> "Latino"
                     "37"  -> "Castellano"
                     "192" -> "Subtitulado"
                     else  -> l
                 }
-            } ?: "Server"
+            }
 
             if (link.contains("player.html#")) {
                 val videoID = link.substringAfter("player.html#")
@@ -243,7 +244,7 @@ class PeliculasFlixProvider:MainAPI() {
                 val file = fi?.file
                 if (!file.isNullOrEmpty()) {
                     callback(
-                        newExtractorLink(lang, lang, file) {
+                        newExtractorLink("Directo", standardSourceName(linkLang, "Directo"), file) {
                             this.quality = Qualities.Unknown.value
                         }
                     )
@@ -264,7 +265,7 @@ class PeliculasFlixProvider:MainAPI() {
                     }
                 }
                 collected.forEach { extracted ->
-                    callback.invoke(newExtractorLink(extracted.source, "$lang - ${extracted.name}", extracted.url) {
+                    callback.invoke(newExtractorLink(extracted.source, standardSourceName(linkLang, extracted.source), extracted.url) {
                         this.quality = extracted.quality
                         this.type = extracted.type
                         this.referer = extracted.referer

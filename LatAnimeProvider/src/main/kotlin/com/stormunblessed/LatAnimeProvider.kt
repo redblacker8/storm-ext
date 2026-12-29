@@ -115,7 +115,7 @@ class LatAnimeProvider : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ) {
-        loadExtractor(url
+        loadSourceNameExtractor(lang, url
             .replaceFirst("https://hglink.to", "https://streamwish.to")
             .replaceFirst("https://swdyu.com", "https://streamwish.to")
             .replaceFirst("https://mivalyo.com", "https://vidhidepro.com")

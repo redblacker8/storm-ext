@@ -139,7 +139,7 @@ class MonoschinosProvider : MainAPI() {
         val doc = app.get(data).document
         doc.select("button.play-video").amap {
             val url = base64Decode(it.attr("data-player"))
-            loadExtractor(url, "$mainUrl/", subtitleCallback, callback)
+            loadSourceNameExtractor(lang, url, "$mainUrl/", subtitleCallback, callback)
         }
         return true
     }

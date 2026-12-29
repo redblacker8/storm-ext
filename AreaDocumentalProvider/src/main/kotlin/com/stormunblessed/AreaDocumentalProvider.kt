@@ -181,7 +181,7 @@ class AreaDocumentalProvider : MainAPI() {
         if (videoUrl != null) {
             val headerMap = mutableMapOf(
                 "Referer" to videoReferer,
-                "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+                "User-Agent" to USER_AGENT
             )
             if (phpSessionId != null) {
                 headerMap["Cookie"] = "PHPSESSID=$phpSessionId"
@@ -189,8 +189,8 @@ class AreaDocumentalProvider : MainAPI() {
             
             callback.invoke(
                 newExtractorLink(
-                    source = name,
-                    name = name,
+                    source = "Directo",
+                    name = standardSourceName(lang, "Directo"),
                     url = videoUrl,
                 ) {
                     this.referer = videoReferer

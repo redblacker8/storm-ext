@@ -170,6 +170,7 @@ class AnimeAV1Provider : MainAPI() {
 
     private suspend fun streamClean(
         name: String,
+        srcLang: String?,
         url: String,
         referer: String,
         quality: String?,
@@ -177,7 +178,7 @@ class AnimeAV1Provider : MainAPI() {
         m3u8: Boolean
     ): Boolean {
         callback(
-            newExtractorLink(name, name, url, ExtractorLinkType.M3U8){
+            newExtractorLink(name, standardSourceName(srcLang, name), url, ExtractorLinkType.M3U8){
                 this.referer = referer
                 this.quality = getQualityFromName(quality)
             }
@@ -219,7 +220,8 @@ class AnimeAV1Provider : MainAPI() {
 
                 val json = parseJson<MainServers>(serversPlain)
 
-                val extractor = suspend { it: Server ->
+                // srcLang: "Subtitulado" for the SUB list; DUB carries no language, so null -> provider default.
+                val extractor = suspend { it: Server, srcLang: String? ->
                     val url = it.url
 
                     if (url.contains("player.zilla-networks.com")) {
@@ -236,6 +238,7 @@ class AnimeAV1Provider : MainAPI() {
                         ).forEach { playerZillaUrl ->
                             streamClean(
                                 namePlayerZilla,
+                                srcLang,
                                 playerZillaUrl.url,
                                 mainUrl,
                                 playerZillaUrl.quality.toString(),
@@ -244,13 +247,13 @@ class AnimeAV1Provider : MainAPI() {
                             )
                         }
                     } else {
-                        loadExtractor(url, data, subtitleCallback, callback)
+                        loadSourceNameExtractor(srcLang, url, data, subtitleCallback, callback)
                     }
                 }
 
-                json.sub?.amap(extractor )
+                json.sub?.amap { extractor(it, "Subtitulado") }
 
-                json.dub?.amap(extractor)
+                json.dub?.amap { extractor(it, null) }
             }
         }
         return true

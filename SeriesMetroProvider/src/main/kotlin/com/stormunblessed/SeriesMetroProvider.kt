@@ -173,7 +173,7 @@ class SeriesMetroProvider: MainAPI() {
                     "Referer" to data,
                 )).document
                 val trueembedlink = response.select(".Video iframe").attr("src")
-                loadExtractor(trueembedlink, subtitleCallback, callback)
+                loadSourceNameExtractor(lang, trueembedlink, null, subtitleCallback, callback)
 
         }
         return true
