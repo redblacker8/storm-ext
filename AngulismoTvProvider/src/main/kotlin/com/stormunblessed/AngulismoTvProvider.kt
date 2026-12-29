@@ -59,6 +59,12 @@ class AngulismoTvProvider : MainAPI() {
                 else events.filter { it.startMs != null && it.startMs > now }
                     .sortedBy { it.startMs }
                     .take(6)
+                    // No upcoming events either: fall back to featured channels so the row is never empty.
+                    .ifEmpty {
+                        items.filter { it.kind == KIND_CHANNEL && it.featured }
+                            .sortedBy { it.title.lowercase() }
+                            .take(12)
+                    }
             }
 
             "channels" -> items.filter { it.kind == KIND_CHANNEL }

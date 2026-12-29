@@ -35,7 +35,7 @@ class DocumaniaTVProvider : MainAPI() {
             else -> if (page <= 1) "$mainUrl/documentales-nuevos.html" else "$mainUrl/documentales-nuevos.html?&page=$page"
         }
         val document = app.get(url, headers = mapOf(
-            "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+            "User-Agent" to USER_AGENT
         )).document
         val items = if (request.data == "series") {
             document.select("a[href*='/documentales/']").filter { element ->
@@ -78,10 +78,14 @@ class DocumaniaTVProvider : MainAPI() {
     }
 
     override suspend fun search(query: String): List<SearchResponse> {
+        // ajax_search.php answers 403 unless the session cookies set by the home page are sent back.
+        val sessionCookies = app.get(mainUrl, headers = mapOf("User-Agent" to USER_AGENT)).cookies
         val document = app.post("$mainUrl/ajax_search.php",
             data = mapOf("queryString" to query),
+            cookies = sessionCookies,
+            referer = "$mainUrl/",
             headers = mapOf(
-                "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+                "User-Agent" to USER_AGENT,
                 "X-Requested-With" to "XMLHttpRequest"
             )
         ).document
@@ -102,7 +106,7 @@ class DocumaniaTVProvider : MainAPI() {
 
     override suspend fun load(url: String): LoadResponse? {
         val document = app.get(url, headers = mapOf(
-            "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+            "User-Agent" to USER_AGENT
         )).document
 
         val isSeriesPage = url.contains("/documentales/") && !url.contains("video_")
@@ -165,7 +169,7 @@ class DocumaniaTVProvider : MainAPI() {
         callback: (ExtractorLink) -> Unit
     ): Boolean {
         val pageResponse = app.get(data, headers = mapOf(
-            "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+            "User-Agent" to USER_AGENT
         ))
         val document = pageResponse.document
         
@@ -176,7 +180,7 @@ class DocumaniaTVProvider : MainAPI() {
         val videoId = Regex("""uniq_id:\s*"([^"]+)"""").find(videoDataScript)?.groupValues?.get(1) ?: return false
 
         val embedResponse = app.get("https://www.documaniatv.com/embed/$videoId", headers = mapOf(
-            "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+            "User-Agent" to USER_AGENT
         ))
         val embedCookies = embedResponse.headers.filter { it.first.lowercase() == "set-cookie" }
             .map { it.second.substringBefore(";") }
@@ -186,7 +190,7 @@ class DocumaniaTVProvider : MainAPI() {
             headers = mapOf(
                 "Referer" to "https://www.documaniatv.com/embed/$videoId",
                 "X-Requested-With" to "XMLHttpRequest",
-                "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+                "User-Agent" to USER_AGENT,
                 "Cookie" to embedCookies
             )
         ).text
@@ -199,7 +203,7 @@ class DocumaniaTVProvider : MainAPI() {
             val playerJsResponse = app.get("https://www.documaniatv.com/docuplayer/v1/$videoId.js",
                 headers = mapOf(
                     "Referer" to "https://www.documaniatv.com/embed/$videoId",
-                    "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+                    "User-Agent" to USER_AGENT,
                     "Cookie" to embedCookies
                 )
             ).text
@@ -220,7 +224,7 @@ class DocumaniaTVProvider : MainAPI() {
                     this.quality = Qualities.P720.value
                     this.headers = mapOf(
                         "Referer" to "$mainUrl/",
-                        "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+                        "User-Agent" to USER_AGENT
                     )
                 }
             )

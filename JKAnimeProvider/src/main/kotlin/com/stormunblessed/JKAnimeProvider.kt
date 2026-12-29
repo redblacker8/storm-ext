@@ -174,29 +174,29 @@ class JKAnimeProvider : MainAPI() {
         @JsonProperty("next_page_url"  ) var nextPageurl  : String? = null
     )
 
-    override suspend fun load(url: String): LoadResponse {
+    override suspend fun load(url: String): LoadResponse? {
         getToken(url)
         val doc = app.get(url).document
         val poster = doc.selectFirst(".anime_pic img")?.attr("src")
-        val title = doc.selectFirst(".anime_info h3")?.text()
-        val description = doc.selectFirst("p.scroll")?.text()
-        val genres = doc.select("div.card:nth-child(3) > div:nth-child(1) > ul:nth-child(1) > li:nth-child(2) > a")
-            .map { it.text() }
+        val title = doc.selectFirst("h1.anime-title")?.text()
+            ?: doc.selectFirst("meta[property=og:title]")?.attr("content")?.substringBefore(" - anime")
+        val description = doc.selectFirst("p.anime-synopsis")?.text()
+        // Metadata lives in a <dl class="anime-meta-list"> of <dt>label</dt><dd>value</dd> pairs.
+        fun meta(label: String) = doc.select("dl.anime-meta-list dt")
+            .firstOrNull { it.text().trim().equals(label, ignoreCase = true) }
+            ?.nextElementSibling()
+        val genres = meta("Generos")?.select("a")?.map { it.text() } ?: emptyList()
         val status =
-            when (doc.select("div.card:nth-child(3) > div:nth-child(1) > ul:nth-child(1) > li")
-                .firstOrNull { it.text().trim().contains("Estado") }?.text()
-                ?.substringAfter("Estado:")?.trim()) {
+            when (meta("Estado")?.text()?.trim()) {
                 "En emisión" -> ShowStatus.Ongoing
                 "En emision" -> ShowStatus.Ongoing
                 "Concluido" -> ShowStatus.Completed
                 else -> null
             }
 
-        val year = doc.select("div.card:nth-child(3) > div:nth-child(1) > ul:nth-child(1) > li")
-            .firstOrNull { it.text().trim().startsWith("Emitido") }?.text()
-            ?.substringAfterLast("de ")?.toIntOrNull()
-        val type = doc.selectFirst("div.card:nth-child(3) > div:nth-child(1) > ul:nth-child(1) > li:nth-child(1)")?.text()
-        val animeID = doc.selectFirst("div#guardar-anime")?.attr("data-anime")?.toInt()
+        val year = (meta("Año") ?: meta("Ano"))?.text()?.trim()?.toIntOrNull()
+        val type = meta("Tipo")?.text()?.trim() ?: ""
+        val animeID = doc.selectFirst("#guardar-anime")?.attr("data-anime")?.toIntOrNull()
         val episodes = ArrayList<Episode>()
         var finished = false
         var pagnum = 1
@@ -222,7 +222,7 @@ class JKAnimeProvider : MainAPI() {
         }while (finished == false)
         val sortedEpisodes = episodes.sortedBy { it.data.substringAfterLast("/").toIntOrNull() ?: 0 }
 
-        return newAnimeLoadResponse(title!!, url, getType(type!!)) {
+        return newAnimeLoadResponse(title ?: return null, url, getType(type)) {
             posterUrl = poster
             addEpisodes(DubStatus.Subbed, sortedEpisodes)
             showStatus = status
