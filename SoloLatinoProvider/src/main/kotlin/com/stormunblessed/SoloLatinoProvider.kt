@@ -6,6 +6,9 @@ import com.lagradost.cloudstream3.utils.newExtractorLink
 import org.jsoup.nodes.Element
 import org.jsoup.select.Elements
 import java.net.URLDecoder
+import java.security.MessageDigest
+import java.util.Locale
+import java.util.TimeZone
 
 
 class SoloLatinoProvider : MainAPI() {
@@ -22,6 +25,18 @@ class SoloLatinoProvider : MainAPI() {
         TvType.Cartoon,
     )
 
+    private val browserHeaders = mapOf(
+        "User-Agent" to USER_AGENT,
+        "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+        "Accept-Language" to "es-419,es;q=0.9,en;q=0.8",
+        "Referer" to "$mainUrl/",
+        "Sec-Ch-Ua-Mobile" to "?1",
+        "Sec-Ch-Ua-Platform" to "\"Android\"",
+        "Sec-Fetch-Dest" to "document",
+        "Sec-Fetch-Mode" to "navigate",
+        "Sec-Fetch-Site" to "same-origin",
+    )
+
     override val mainPage = mainPageOf(
         "peliculas" to "Peliculas",
         "series" to "Series",
@@ -31,7 +46,7 @@ class SoloLatinoProvider : MainAPI() {
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
         val separator = if (request.data.contains("?")) "&" else "?"
-        val document = app.get("$mainUrl/${request.data}${separator}page=$page").document
+        val document = app.get("$mainUrl/${request.data}${separator}page=$page", headers = browserHeaders).document
         val home = document.select("div.card")
             .mapNotNull { it.toSearchResult() }
         val hasNext = document.selectFirst("a[href*='page=']:contains(›)") != null
@@ -60,7 +75,8 @@ class SoloLatinoProvider : MainAPI() {
     }
 
     override suspend fun search(query: String): List<SearchResponse> {
-        val document = app.get("$mainUrl/buscar?q=$query").document
+        val encoded = java.net.URLEncoder.encode(query, "UTF-8")
+        val document = app.get("$mainUrl/buscar?q=$encoded", headers = browserHeaders).document
         val results =
             document.select("div.card").mapNotNull { it.toSearchResult() }
         return results
@@ -77,7 +93,7 @@ class SoloLatinoProvider : MainAPI() {
     )
 
     override suspend fun load(url: String): LoadResponse? {
-        val doc = app.get(url).document
+        val doc = app.get(url, headers = browserHeaders).document
         val tvType = if (url.contains("/pelicula/")) TvType.Movie else TvType.TvSeries
         val title = doc.selectFirst(".w-44")!!.attr("alt")
         val poster = doc.selectFirst(".w-44")!!.attr("src")
@@ -132,19 +148,56 @@ class SoloLatinoProvider : MainAPI() {
     }
 
 
+    private fun parseServerSkewMs(dateHeader: String?): Long {
+        if (dateHeader.isNullOrBlank()) return 0L
+        return runCatching {
+            val sdf = java.text.SimpleDateFormat(
+                "EEE, dd MMM yyyy HH:mm:ss zzz",
+                Locale.US
+            ).apply {
+                timeZone = TimeZone.getTimeZone("GMT")
+            }
+            val serverMs = sdf.parse(dateHeader)?.time ?: return@runCatching 0L
+            serverMs - System.currentTimeMillis()
+        }.getOrDefault(0L)
+    }
+
+    // The site signs /api/player-url requests from its own JS; without this header the API answers 404.
+    private fun computeSlRender(token: String, clockOffsetMs: Long): String {
+        val minuteBucket = (System.currentTimeMillis() + clockOffsetMs) / 60_000L
+        val payload = "$token:$minuteBucket:sololatino_render_shield_2026"
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(payload.toByteArray(Charsets.UTF_8))
+        val hex = StringBuilder(16)
+        for (i in 0 until 8) {
+            val b = digest[i].toInt() and 0xff
+            if (b < 16) hex.append('0')
+            hex.append(b.toString(16))
+        }
+        return hex.toString()
+    }
+
     override suspend fun loadLinks(
         data: String,
         isCasting: Boolean,
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        val doc = app.get(data).document
+        val docRes = app.get(data, headers = browserHeaders)
+        val doc = docRes.document
+        var clockOffsetMs = parseServerSkewMs(docRes.headers["Date"])
 
         // Laravel Sanctum CSRF: establish a session and grab the XSRF-TOKEN cookie.
         // The API rejects X-CSRF-TOKEN from the meta tag ("CSRF token mismatch") and
         // requires the Origin header plus the URL-decoded cookie as X-XSRF-TOKEN.
-        val csrfCookies = app.get("$mainUrl/sanctum/csrf-cookie").cookies
-        val xsrfToken = csrfCookies["XSRF-TOKEN"]?.let { raw ->
+        val allCookies = if (docRes.cookies.containsKey("XSRF-TOKEN")) {
+            docRes.cookies
+        } else {
+            val csrfRes = app.get("$mainUrl/sanctum/csrf-cookie", headers = browserHeaders, cookies = docRes.cookies)
+            csrfRes.headers["Date"]?.let { clockOffsetMs = parseServerSkewMs(it) }
+            docRes.cookies + csrfRes.cookies
+        }
+        val xsrfToken = allCookies["XSRF-TOKEN"]?.let { raw ->
             try {
                 URLDecoder.decode(raw, "UTF-8")
             } catch (e: Exception) {
@@ -152,11 +205,16 @@ class SoloLatinoProvider : MainAPI() {
             }
         } ?: ""
 
-        val headers = mapOf(
+        val baseHeaders = mapOf(
             "Content-Type" to "application/json",
             "Accept" to "application/json",
             "X-XSRF-TOKEN" to xsrfToken,
             "Origin" to mainUrl,
+            "Referer" to data,
+            "Accept-Language" to "es-419,es;q=0.9,en;q=0.8",
+            "Sec-Fetch-Dest" to "empty",
+            "Sec-Fetch-Mode" to "cors",
+            "Sec-Fetch-Site" to "same-origin",
         )
         // Language groups ("mx" -> Latino) each hold their own server buttons
         val langGroups: List<Pair<String, Elements>> = doc.select("div[data-lang-group]")
@@ -172,10 +230,11 @@ class SoloLatinoProvider : MainAPI() {
                 val serverName = btn.text()
                 val token = btn.attr("data-player-token")
                 if (token.isNotBlank()) {
+                    val headers = baseHeaders + ("X-SL-Render" to computeSlRender(token, clockOffsetMs))
                     val response = app.post(
                         "$mainUrl/api/player-url",
                         headers = headers,
-                        cookies = csrfCookies,
+                        cookies = allCookies,
                         json = mapOf("t" to token)
                     ).parsedSafe<PlayerResponse>()
                     response?.let { resolved ->
