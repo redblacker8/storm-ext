@@ -2,6 +2,7 @@ package com.stormunblessed
 
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.ExtractorLink
+import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.newExtractorLink
 import org.jsoup.nodes.Element
 import org.jsoup.select.Elements
@@ -177,6 +178,112 @@ class SoloLatinoProvider : MainAPI() {
         return hex.toString()
     }
 
+
+    private suspend fun postPlayer(
+        endpoint: String,
+        token: String,
+        baseHeaders: Map<String, String>,
+        clockOffsetMs: Long,
+        cookies: Map<String, String>,
+    ): PlayerResponse? {
+        val headers = baseHeaders + ("X-SL-Render" to computeSlRender(token, clockOffsetMs))
+        return app.post(
+            "$mainUrl/api/$endpoint",
+            headers = headers,
+            cookies = cookies,
+            json = mapOf("t" to token)
+        ).parsedSafe<PlayerResponse>()?.takeIf { it.url.isNotBlank() }
+    }
+
+    private fun normalizePlayerUrl(raw: String): String? = when {
+        raw.startsWith("//") -> "https:$raw"
+        raw.startsWith("/") -> "$mainUrl$raw"
+        raw.startsWith("http") -> raw
+        else -> null
+    }
+
+    private fun detectDirectStreamType(url: String, resolvedType: String): ExtractorLinkType? {
+        val type = resolvedType.substringBefore(';').trim().lowercase()
+        val path = url.substringBefore('#').substringBefore('?').lowercase()
+        return when {
+            type in setOf("m3u8", "hls", "application/vnd.apple.mpegurl", "application/x-mpegurl") ||
+                path.endsWith(".m3u8") -> ExtractorLinkType.M3U8
+            type in setOf("mp4", "webm", "mkv", "video/mp4", "video/webm", "video/x-matroska") ||
+                path.endsWith(".mp4") || path.endsWith(".webm") || path.endsWith(".mkv") ->
+                ExtractorLinkType.VIDEO
+            else -> null
+        }
+    }
+
+    private suspend fun emitDirectLink(
+        groupLang: String,
+        serverName: String,
+        url: String,
+        type: ExtractorLinkType,
+        referer: String,
+        callback: (ExtractorLink) -> Unit,
+    ) {
+        callback.invoke(
+            newExtractorLink(
+                normalizeSourceServer(serverName),
+                standardSourceName(groupLang, serverName),
+                url,
+            ) {
+                this.type = type
+                this.referer = referer
+                this.headers = mapOf(
+                    "User-Agent" to USER_AGENT,
+                    "Accept" to "*/*",
+                    "Accept-Language" to "es-419,es;q=0.9,en;q=0.8",
+                    "Referer" to referer,
+                )
+            }
+        )
+    }
+
+    private suspend fun dispatchResolvedLink(
+        groupLang: String,
+        serverName: String,
+        url: String,
+        resolvedType: String,
+        referer: String,
+        subtitleCallback: (SubtitleFile) -> Unit,
+        callback: (ExtractorLink) -> Unit,
+        depth: Int = 0,
+    ) {
+        if (depth > 2) return
+        detectDirectStreamType(url, resolvedType)?.let { type ->
+            emitDirectLink(groupLang, serverName, url, type, referer, callback)
+            return
+        }
+        when {
+            url.startsWith("https://embed69.org/") ->
+                Embed69Extractor.load(url, referer, subtitleCallback, callback)
+            url.startsWith("https://player.pelisserieshoy.com/") ->
+                PelisserieshoyExtractor.load(url, subtitleCallback, callback)
+            url.startsWith("https://xupalace.org/video") -> {
+                val regex = """(go_to_player|go_to_playerVast)\('(.*?)'""".toRegex()
+                regex.findAll(app.get(url, headers = browserHeaders).document.html())
+                    .map { it.groupValues[2] }
+                    .toList()
+                    .amap { loadSourceNameExtractor(groupLang, it, referer, subtitleCallback, callback) }
+            }
+            else -> {
+                val res = app.get(url, headers = browserHeaders)
+                val iframe = res.document.selectFirst("iframe[src]")?.attr("src")
+                    ?.let { normalizePlayerUrl(it) }
+                if (iframe != null) {
+                    dispatchResolvedLink(
+                        groupLang, serverName, iframe, "iframe", referer,
+                        subtitleCallback, callback, depth + 1
+                    )
+                } else {
+                    loadSourceNameExtractor(groupLang, url, referer, subtitleCallback, callback)
+                }
+            }
+        }
+    }
+
     override suspend fun loadLinks(
         data: String,
         isCasting: Boolean,
@@ -225,54 +332,34 @@ class SoloLatinoProvider : MainAPI() {
             .takeIf { it.isNotEmpty() }
             ?: listOf(lang to doc.select("button.server-btn"))
 
+        val lazyEmbedToken = doc.selectFirst("#player-frame[data-lazy-embed]")
+            ?.attr("data-lazy-embed")
+            ?.takeIf { it.isNotBlank() }
+
         langGroups.forEach { (groupLang, buttons) ->
             buttons.amap { btn ->
-                val serverName = btn.text()
+                val serverName = btn.text().trim()
                 val token = btn.attr("data-player-token")
                 if (token.isNotBlank()) {
-                    val headers = baseHeaders + ("X-SL-Render" to computeSlRender(token, clockOffsetMs))
-                    val response = app.post(
-                        "$mainUrl/api/player-url",
-                        headers = headers,
-                        cookies = allCookies,
-                        json = mapOf("t" to token)
-                    ).parsedSafe<PlayerResponse>()
-                    response?.let { resolved ->
-                        val url = when {
-                            resolved.url.startsWith("//") -> "https:${resolved.url}"
-                            resolved.url.startsWith("/") -> "$mainUrl${resolved.url}"
-                            resolved.url.startsWith("http") -> resolved.url
-                            else -> return@amap
-                        }
-                        when {
-                            resolved.type == "mp4" -> callback.invoke(
-                                newExtractorLink(
-                                    normalizeSourceServer(serverName),
-                                    standardSourceName(groupLang, serverName),
-                                    url
-                                )
-                            )
-                            url.startsWith("https://embed69.org/") -> {
-                                Embed69Extractor.load(url, data, subtitleCallback, callback)
-                            }
-                            url.startsWith("https://player.pelisserieshoy.com/") -> {
-                                PelisserieshoyExtractor.load(url, subtitleCallback, callback)
-                            }
-                            url.startsWith("https://xupalace.org/video") -> {
-                                val regex = """(go_to_player|go_to_playerVast)\('(.*?)'""".toRegex()
-                                regex.findAll(app.get(url).document.html()).map { it.groupValues[2] }
-                                    .toList().amap {
-                                        loadSourceNameExtractor(groupLang, it, data, subtitleCallback, callback)
-                                    }
-                            }
-                            else -> {
-                                app.get(url).document.selectFirst("iframe")?.attr("src")?.let {
-                                    loadSourceNameExtractor(groupLang, it, data, subtitleCallback, callback)
-                                }
-                            }
-                        }
-                    }
+                    val resolved = postPlayer("player-url", token, baseHeaders, clockOffsetMs, allCookies)
+                        ?: return@amap
+                    val url = normalizePlayerUrl(resolved.url) ?: return@amap
+                    dispatchResolvedLink(
+                        groupLang, serverName, url, resolved.type,
+                        referer = data, subtitleCallback = subtitleCallback, callback = callback,
+                    )
                 }
+            }
+        }
+
+        if (langGroups.all { it.second.isEmpty() } && lazyEmbedToken != null) {
+            val resolved = postPlayer("player-embed", lazyEmbedToken, baseHeaders, clockOffsetMs, allCookies)
+            val url = resolved?.let { normalizePlayerUrl(it.url) }
+            if (resolved != null && url != null) {
+                dispatchResolvedLink(
+                    lang, name, url, resolved.type,
+                    referer = data, subtitleCallback = subtitleCallback, callback = callback,
+                )
             }
         }
         return true
