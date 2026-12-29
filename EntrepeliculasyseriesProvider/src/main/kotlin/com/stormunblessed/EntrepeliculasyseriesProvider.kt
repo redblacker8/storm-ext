@@ -62,7 +62,8 @@ class EntrepeliculasyseriesProvider : MainAPI() {
     }
 
     override suspend fun search(query: String): List<SearchResponse> {
-        val document = appGetCf("${mainUrl}/search?s=$query").document
+        val encoded = java.net.URLEncoder.encode(query, "UTF-8")
+        val document = appGetCf("${mainUrl}/search?s=$encoded").document
         val results =
             document.select(".post-lst li").mapNotNull { it.toSearchResult() }
         return results
