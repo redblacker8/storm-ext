@@ -3,7 +3,6 @@ package com.lagradost.cloudstream3.movieproviders
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.LoadResponse.Companion.addDuration
 import com.lagradost.cloudstream3.mvvm.logError
-import java.util.concurrent.CopyOnWriteArrayList
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.loadExtractor
@@ -173,10 +172,8 @@ class SeriesflixProvider : MainAPI() {
         app.get(data).document.select("li div.Button.sgty").amap {
             val encodedlink = it.attr("data-url")
             val rawUrl = base64Decode(encodedlink)
-            val lang = it.selectFirst("span:not(.nmopt)")?.ownText()?.trim() ?: "Server"
-            val server = it.selectFirst("span:not(.nmopt) > span")?.text()?.trim()?.let {
-                if (it.isNotEmpty()) " - $it" else ""
-            } ?: ""
+            // Null when the site shows no language: the standard label then uses the provider lang.
+            val siteLang = it.selectFirst("span:not(.nmopt)")?.ownText()?.trim()?.takeIf { l -> l.isNotEmpty() }
 
             if (rawUrl.contains("/watch/")) {
                 try {
@@ -213,7 +210,7 @@ class SeriesflixProvider : MainAPI() {
                                         "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
                                     )).url
                                 } catch (_: Exception) { }
-                                callback.invoke(newExtractorLink("nupload", "$lang$server", videoUrl) {
+                                callback.invoke(newExtractorLink("Nupload", standardSourceName(siteLang, "Nupload"), videoUrl) {
                                     this.type = ExtractorLinkType.M3U8
                                     this.quality = Qualities.Unknown.value
                                     this.referer = rawUrl
@@ -233,31 +230,12 @@ class SeriesflixProvider : MainAPI() {
                     )
                 } catch (_: Exception) { null }
                 if (decodedUrl?.startsWith("http") == true) {
-                    // Collect first, emit afterwards: links must be delivered before loadLinks returns.
-                    val found = CopyOnWriteArrayList<ExtractorLink>()
-                    loadExtractor(decodedUrl, data, subtitleCallback) { found.add(it) }
-                    found.forEach { link ->
-                        callback.invoke(newExtractorLink(link.source, "$lang$server - ${link.name}", link.url) {
-                            this.quality = link.quality
-                            this.type = link.type
-                            this.referer = link.referer
-                            this.headers = link.headers
-                        })
-                    }
+                    loadSourceNameExtractor(siteLang, decodedUrl, data, subtitleCallback, callback)
                 }
             } else {
                 val decodelink = fixHostsLinks(rawUrl)
                 if (decodelink.startsWith("http")) {
-                    val found = CopyOnWriteArrayList<ExtractorLink>()
-                    loadExtractor(decodelink, data, subtitleCallback) { found.add(it) }
-                    found.forEach { link ->
-                        callback.invoke(newExtractorLink(link.source, "$lang - ${link.name}", link.url) {
-                            this.quality = link.quality
-                            this.type = link.type
-                            this.referer = link.referer
-                            this.headers = link.headers
-                        })
-                    }
+                    loadSourceNameExtractor(siteLang, decodelink, data, subtitleCallback, callback)
                 }
             }
         }

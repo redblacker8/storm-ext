@@ -11,7 +11,6 @@ import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.loadExtractor
 import com.lagradost.cloudstream3.utils.newExtractorLink
 import java.net.URLEncoder
-import java.util.concurrent.CopyOnWriteArrayList
 
 class AllCalidadProvider : MainAPI() {
     override var mainUrl = "https://allcalidad.re"
@@ -175,56 +174,22 @@ class AllCalidadProvider : MainAPI() {
         player.embeds.forEach { embed ->
             val url = embed.url ?: return@forEach
             if (!url.startsWith("http")) return@forEach
-            // Collect first, emit afterwards: links must be delivered before loadLinks returns
-            // (the app's Provider test counts them at that point).
-            val found = CopyOnWriteArrayList<ExtractorLink>()
-            runCatching { loadExtractor(url, mainUrl, subtitleCallback) { found.add(it) } }
-            found.forEach { link ->
-                callback(
-                    newExtractorLink(
-                        link.source,
-                        "${embed.lang ?: "Server"} · ${embed.quality ?: "HD"} · ${link.name}",
-                        link.url,
-                        link.type,
-                    ) {
-                        this.quality = link.quality
-                        this.referer = link.referer
-                        this.headers = link.headers
-                        this.extractorData = link.extractorData
-                    }
-                )
-            }
+            runCatching { loadSourceNameExtractor(embed.lang, url, mainUrl, subtitleCallback, callback) }
         }
 
         player.downloads.forEach { dl ->
             val url = dl.url ?: return@forEach
-            val label = "${dl.lang ?: "Server"} · ${dl.quality ?: "HD"}"
             if (url.startsWith("magnet:")) {
                 callback(
                     newExtractorLink(
                         "Torrent",
-                        "$label · ${dl.server ?: "Magnet"}",
+                        standardSourceName(dl.lang, "Torrent"),
                         url,
                         ExtractorLinkType.MAGNET,
                     )
                 )
             } else if (url.startsWith("http")) {
-                val found = CopyOnWriteArrayList<ExtractorLink>()
-                runCatching { loadExtractor(url, mainUrl, subtitleCallback) { found.add(it) } }
-                found.forEach { link ->
-                    callback(
-                        newExtractorLink(
-                            link.source,
-                            "$label · ${link.name}",
-                            link.url,
-                            link.type,
-                        ) {
-                            this.quality = link.quality
-                            this.referer = link.referer
-                            this.headers = link.headers
-                        }
-                    )
-                }
+                runCatching { loadSourceNameExtractor(dl.lang, url, mainUrl, subtitleCallback, callback) }
             }
         }
         return true
