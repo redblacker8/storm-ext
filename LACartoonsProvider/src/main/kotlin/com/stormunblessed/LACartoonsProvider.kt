@@ -46,11 +46,18 @@ class LACartoonsProvider:MainAPI() {
         )
     }
 
-    private fun Element.toSearchResult(): SearchResponse {
-        val title = this.selectFirst("p.nombre-serie")?.text() ?: "No title"
-        val href = fixUrl(this.attr("href"))
-        val posterUrl = fixUrl(this.selectFirst("img")!!.attr("src"))
-        return newMovieSearchResponse(title, href, TvType.Movie) {
+    private fun Element.toSearchResult(): SearchResponse? {
+        val title = this.selectFirst("p.nombre-serie")?.text()?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: return null
+        val href = this.attr("href").trim()
+            .takeIf { it.isNotEmpty() }
+            ?.let { fixUrl(it) }
+            ?: return null
+        val posterUrl = this.selectFirst("img")?.attr("src")?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { fixUrl(it) }
+        return newTvSeriesSearchResponse(title, href, TvType.Cartoon) {
             this.posterUrl = posterUrl
         }
     }
